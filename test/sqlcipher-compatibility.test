@@ -1144,7 +1144,7 @@ foreach {tn name opts} {
 
 # a read-only connection on a current-format database reports OK
 do_test migrate-readonly-current-format-noop {
-  file copy -force $sampleDir/sqlcipher-4.0-testkey.db test.db
+  file copy -force $sampleDir/sqlcipher-5.0-testkey.db test.db
   sqlite_orig db file:test.db?mode=ro
 
   execsql {
