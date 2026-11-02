@@ -4100,11 +4100,12 @@ static void* sqlcipher_process_page(void *iCtx, void *data, Pgno pgno, int mode,
 
   /* if the plaintext_header_size is negative that means an invalid size was set via 
      PRAGMA. We can't set the error state on the pager at that point because the pager
-     may not be open yet. However, this is a fatal error state, so abort */
+     may not be open yet. However, this is a fatal error state, so abort. This must be
+     reported as an IOERR in order to satisfy constraints in pager */
   if(plaintext_header_sz < 0 || plaintext_header_sz > ctx->page_sz - ctx->reserve_sz) {
     sqlcipher_log(SQLCIPHER_LOG_ERROR, SQLCIPHER_LOG_CORE, "%s: error invalid plaintext_header_sz: %d", __func__, plaintext_header_sz);
-    sqlcipher_ctx_set_error(NULL, NULL, ctx, SQLITE_ERROR);
-    rc = SQLITE_ERROR;
+    sqlcipher_ctx_set_error(NULL, NULL, ctx, SQLITE_IOERR);
+    rc = SQLITE_IOERR;
     goto cleanup;
   }
 

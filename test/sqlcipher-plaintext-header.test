@@ -572,4 +572,22 @@ do_test test-integrity-check-rejects-oversized-header {
 db close
 file delete -force test.db
 
+# Invalid plaintext header size in transaction should allow close
+# and rollback
+do_test invalid-plaintext-header-in-txn {
+  sqlite_orig db test.db
+  set rc {}
+  lappend rc [execsql "
+    PRAGMA key = $hexkey;
+    CREATE TABLE t1(a PRIMARY KEY, b);
+    BEGIN;
+    REINDEX;
+    PRAGMA cipher_plaintext_header_size = 1;
+    PRAGMA cipher_integrity_check;
+  "]
+  db close
+  set rc
+} {{ok {invalid plaintext header size}}}
+file delete -force test.db
+
 finish_test

@@ -53,8 +53,8 @@ set commit_err {{1 {cannot commit - no transaction is active}}}
 # initialization errors are normalized to I/O error to prevent issues with recovery
 set init_err      {{1 {disk I/O error}}}
 
-# invalid plaintext header errors return a generic error
-set hdr_err {{1 {SQL logic error}}}
+# invalid plaintext header errors return an I/O error to prevent issues with recovery
+set hdr_err {{1 {disk I/O error}}}
 
 
 set testdir [file dirname $argv0]
