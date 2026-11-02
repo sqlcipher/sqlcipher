@@ -3484,6 +3484,11 @@ int sqlcipher_pragma(sqlite3* db, const char *zDb, int iDb, Parse *pParse, const
     if(ctx) {
       if( zRight ) {
         int reqd = atoi(zRight);
+#ifdef SQLCIPHER_FUZZ
+       /* when fuzzing ignore external attempts to set the kdf_iterations high since it results in timeouts
+        * but still allow internal application of kdf iteration changes (e.g. for compat) */
+       if(reqd > 512) reqd = 512;
+#endif
         if(reqd >=1) sqlcipher_ctx_set_kdf_iter(ctx, reqd); /* change of RW PBKDF2 iteration */ 
         else sqlcipher_log(SQLCIPHER_LOG_WARN, SQLCIPHER_LOG_CORE, "%s: ingoring request to set KDF to a negative number: %d", __func__, reqd); 
       } else {
