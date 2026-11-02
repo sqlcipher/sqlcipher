@@ -2622,6 +2622,13 @@ static int sqlcipher_ctx_migrate(sqlite3 *db, sqlcipher_ctx *ctx) {
 /* everything above exits through cleanup, nothing here has touched the database */
 migrate:
 
+  /* the btree also sees URI mode=ro and immutable=1, which openFlags miss */
+  if(sqlite3BtreeIsReadonly(db->aDb[0].pBt)) {
+    sqlcipher_log(SQLCIPHER_LOG_ERROR, SQLCIPHER_LOG_CORE, "%s: cannot migrate a read-only database", __func__);
+    rc = SQLITE_READONLY;
+    goto cleanup;
+  }
+
   if(!(temp = sqlite3_mprintf("%s-migrated", db_filename))) {
     sqlcipher_log(SQLCIPHER_LOG_ERROR, SQLCIPHER_LOG_CORE, "%s: failed to format temp filename", __func__);
     rc = SQLITE_NOMEM;
@@ -2801,7 +2808,7 @@ migrate:
   }
 
   /* re-open the file handle to the main database */
-  rc = sqlite3OsOpen(db->pVfs, db_filename, destfile, SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE|SQLITE_OPEN_MAIN_DB, &oflags);
+  rc = sqlite3OsOpen(db->pVfs, db_filename, destfile, SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE|SQLITE_OPEN_MAIN_DB|SQLITE_OPEN_URI, &oflags);
   if(rc != SQLITE_OK) {
     sqlcipher_log(SQLCIPHER_LOG_DEBUG, SQLCIPHER_LOG_CORE, "%s: failed to reopen main database %s: %d", __func__, db_filename, rc);
     goto handle_error;
