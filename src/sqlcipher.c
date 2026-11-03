@@ -444,9 +444,9 @@ static int cipher_hex2int(unsigned char c) {
   /* a valid input c can fall into one of three categories. Masks are
    * computed so that the valid type has value 0xFFFFFFFF and the
    * invalid ones are 0x00000000. */
-  volatile int mask_d = -((c >= '0') & (c <= '9'));
-  volatile int mask_u = -((c >= 'A') & (c <= 'F'));
-  volatile int mask_l = -((c >= 'a') & (c <= 'f'));
+  volatile int mask_d = -(((int)(c >= '0')) & ((int)(c <= '9')));
+  volatile int mask_u = -(((int)(c >= 'A')) & ((int)(c <= 'F')));
+  volatile int mask_l = -(((int)(c >= 'a')) & ((int)(c <= 'f')));
 
   /* apply the masks to each value of c adjusted by the appropriate offsets
    * so that only the valid conversion applies. i.e. if c is 'A' then
@@ -490,9 +490,9 @@ static int cipher_isHex(const unsigned char *hex, int sz){
     /* check if digit, upper A-F, lower a-f
      * if an input ever fails to fall into one of these groups
      * then clear all bits on rc */
-    d = ((c >= '0') & (c <= '9'));
-    u = ((c >= 'A') & (c <= 'F'));
-    l = ((c >= 'a') & (c <= 'f'));
+    d = (((int)(c >= '0')) & ((int)(c <= '9')));
+    u = (((int)(c >= 'A')) & ((int)(c <= 'F')));
+    l = (((int)(c >= 'a')) & ((int)(c <= 'f')));
     rc &= (d | u | l); 
   }
   return rc;
