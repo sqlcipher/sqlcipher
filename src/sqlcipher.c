@@ -4119,7 +4119,6 @@ static void* sqlcipher_process_page(void *iCtx, void *data, Pgno pgno, int mode,
       sqlcipher_memset(pData, 0, ctx->page_sz); /* zero buffer */
       out = pData;
     } else {
-      /* deferred errors must bubble-up from the VFS as I/O error to ensure that a rollback / pager cleanup can proceed cleanly */
       rc = SQLITE_IOERR; 
     }
     goto cleanup;
@@ -4272,7 +4271,17 @@ static void* sqlcipher_process_page(void *iCtx, void *data, Pgno pgno, int mode,
   }
 
 cleanup:
-  *rc_out = rc;
+  /* there are a limited set of codes that are cleanly handled by the pager, if the current rc doesn't fall into this set, 
+   * bubble-up from an I/O error to ensure that a rollback / pager cleanup can proceed cleanly (see pager.c:sqlite3PagerRollback) */
+  if( rc==SQLITE_OK || rc==SQLITE_FULL || rc==SQLITE_CORRUPT
+          || rc==SQLITE_NOMEM || (rc&0xFF)==SQLITE_IOERR
+          || rc==SQLITE_CANTOPEN
+          || rc==SQLITE_NOTADB /* added to raise errors for bad keys */
+  ) {
+    *rc_out = rc;
+  } else  {
+    *rc_out = SQLITE_IOERR;
+  }
 
   if(mutex) {
     sqlcipher_log(SQLCIPHER_LOG_TRACE, SQLCIPHER_LOG_MUTEX, "%s: leaving mutex %p", __func__, mutex);

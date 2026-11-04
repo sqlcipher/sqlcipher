@@ -166,4 +166,26 @@ do_test codec-error-journal-wal-read {
 db close
 file delete -force test.db
 
+do_test codec-error-fail-decrypt-savepoint-reindex {
+  sqlite_orig db test.db
+  set rc [execsql "
+    PRAGMA key = $hexkey;
+    CREATE TABLE t1(a PRIMARY KEY);
+    PRAGMA cipher_test_on=fail_decrypt;
+    SAVEPOINT m;
+    REINDEX;
+    PRAGMA integrity_check;
+  "]
+  db close
+
+  sqlite_orig db test.db
+  execsql "
+    PRAGMA cipher_test_off=fail_decrypt;
+  "
+  db close
+
+  set rc
+} {ok ok}
+file delete -force test.db
+
 finish_test
