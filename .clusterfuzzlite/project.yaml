@@ -1,0 +1,3 @@
+base_runner_image: gcr.io/oss-fuzz-base/base-runner:latest
+language: c
+oss_fuzz_project_name: sqlcipher
