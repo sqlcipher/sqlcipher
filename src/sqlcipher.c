@@ -162,6 +162,13 @@ void sqlite3pager_reset(Pager *pPager);
 #define DEFAULT_CIPHER_FLAGS (CIPHER_FLAG_AEAD)
 #endif
 
+#ifndef CIPHER_DEFAULT_PAGE_SZ
+#define CIPHER_DEFAULT_PAGE_SZ 8192
+#endif
+
+#ifndef CIPHER_DEFAULT_PLAINTEXT_HEADER_SZ
+#define CIPHER_DEFAULT_PLAINTEXT_HEADER_SZ 0
+#endif
 
 /* SQLCipher versions 4 and below used a reduced number of iterations to generate the hmac key.
  * Starting in SQLCipher 5 this extra KDF operation is disabled in favor of generating the 
@@ -360,14 +367,30 @@ static int sqlcipher_get_test_fail() {
 
 static volatile unsigned int default_flags = DEFAULT_CIPHER_FLAGS;
 static volatile int default_kdf_iter = PBKDF2_ITER;
-static volatile int default_page_size = 8192;
-static volatile int default_plaintext_header_size = 0;
+static volatile int default_page_size = CIPHER_DEFAULT_PAGE_SZ;
+static volatile int default_plaintext_header_size = CIPHER_DEFAULT_PLAINTEXT_HEADER_SZ;
 static volatile int default_hmac_algorithm = SQLCIPHER_HMAC_SHA512;
 static volatile int default_kdf_algorithm = SQLCIPHER_PBKDF2_HMAC_SHA512;
 static volatile int sqlcipher_mem_security_on = 0;
 static volatile int sqlcipher_mem_executed = 0;
 static volatile int sqlcipher_mem_initialized = 0;
 static volatile sqlite3_mem_methods default_mem_methods;
+
+#ifdef SQLCIPHER_FUZZ
+/* reset static global process state for fuzzer */
+void sqlcipher_reset_defaults(void) {
+  default_flags = DEFAULT_CIPHER_FLAGS;
+  default_kdf_iter = PBKDF2_ITER;
+  default_page_size = CIPHER_DEFAULT_PAGE_SZ;
+  default_plaintext_header_size = CIPHER_DEFAULT_PLAINTEXT_HEADER_SZ;
+  default_hmac_algorithm = SQLCIPHER_HMAC_SHA512;
+  default_kdf_algorithm = SQLCIPHER_PBKDF2_HMAC_SHA512;
+#ifdef SQLCIPHER_TEST
+  cipher_test_flags = 0;
+  cipher_test_rand = 0;
+#endif
+}
+#endif
 
 static sqlcipher_provider *default_provider = NULL;
 /* this provider, if set, is allocated by SQLCipher during extra_init
