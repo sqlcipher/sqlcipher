@@ -1250,37 +1250,29 @@ do_test init-failure-blocks-db-use {
 db close
 file delete -force test.db
 
-foreach mode {delete wal} {
-  do_test init-failure-blocks-db-use-txn-$mode {
-    sqlite_orig db test.db
-    set rc {}
+# a new key can't run inside a transaction. start off with a plaintext
+# database, set the page size to the current default, and then establish
+# some data. start off a transaction and attempt to key the datbase in flight
+# and it should be blocked. note that this test replaced the previous
+# init-failure-blocks-db-use-txn-* tests because the context will no
+# longer be initialized at all when operating in a transaction
+do_test key-fail-in-transaction {
 
-    lappend rc [catchsql "
-      PRAGMA cipher_default_page_size = 123;
-      BEGIN IMMEDIATE;
-      PRAGMA key = $hexkey;
-    "]
+  sqlite_orig db test.db
+  set rc [catchsql "
+    PRAGMA page_size = 8192;
+    CREATE TABLE t1(a PRIMARY KEY, b);
+    INSERT INTO t1 VALUES(randomblob(2048), 1);
+    BEGIN;
+    INSERT INTO t1 VALUES(randomblob(2048), 2);
+    PRAGMA key='test2';
+  "]
 
-    lappend rc [catchsql {
-      CREATE TABLE t1(a,b);
-      COMMIT;
-    }]
+  set rc
+} {1 {An error occurred with PRAGMA key or rekey.}}
+db close
+file delete -force test.db
 
-    lappend rc [catchsql {
-      CREATE TABLE t2(a,b);
-    }]
-
-    db close
-
-    sqlite_orig db :memory:
-    execsql {
-      PRAGMA cipher_default_page_size = 8192;
-    }
-    set rc
-  } "{1 {An error occurred with PRAGMA key or rekey.}} $init_err $init_err"
-  db close
-  file delete -force test.db
-}
 
 # test that an error condition that occurs later in the
 # lifecycle (after the context has been initialized,

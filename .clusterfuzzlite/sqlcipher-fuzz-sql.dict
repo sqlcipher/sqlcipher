@@ -21,6 +21,7 @@
 "PRAGMA cipher_compatibility = 4;"
 "ATTACH DATABASE 'plaintext.db' AS plaintext;"
 "ATTACH DATABASE 'encrypted.db' AS encrypted KEY 'test';"
+"SELECT sqlcipher_export('encrypted');"
 "KEY 'test'"
 "PRAGMA cipher_page_size = 4096;"
 "PRAGMA cipher_integrity_check;"

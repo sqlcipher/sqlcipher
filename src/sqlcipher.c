@@ -4359,7 +4359,6 @@ int sqlcipher_db_attach(sqlite3* db, int nDb, const void *zKey, int nKey) {
     sqlcipher_log(SQLCIPHER_LOG_TRACE, SQLCIPHER_LOG_MUTEX, "%s: entered mutex %p", __func__, extra_mutex);
   }
 
-
   pPager = sqlite3BtreePager(pDb->pBt);
 
   /* check if the sqlite3_file is present and the database is not a memory database. */
@@ -4411,6 +4410,23 @@ int sqlcipher_db_attach(sqlite3* db, int nDb, const void *zKey, int nKey) {
       ctx = NULL;
       sqlcipher_pager_set_codec(pPager, NULL, NULL, NULL, NULL); /* clear codec state on Pager */
     }
+  }
+
+  /* it's not safe to allow a key operation to be run on a database with an open transaction because we can't ensure
+   * that plaintext content has already been written out to the journal or wal. in addition once an error occurs
+   * if the key is set, rollback can't safely proceeed either without risk of corrution or unexpected behavior.
+   * because the intent of the user was clearly to encrypt the database in this case, and we can't, 
+   * install the IO error codec and block any further operations. any existing content from the transaction will be cleaned
+   * up on reopen. note that this check intentionally comes *after* the test to see if there is already a key installed
+   * on the pager. if a key was previously set, derived, and used, content was already encrypted and we haven't changed that,
+   * so there is no need to error. */
+  if(!db->autoCommit || sqlite3BtreeTxnState(pDb->pBt) != SQLITE_TXN_NONE) {
+    sqlcipher_log(SQLCIPHER_LOG_ERROR, SQLCIPHER_LOG_CORE, "%s: keying can't be run inside a transaction", __func__);
+    sqlcipher_pager_set_codec(pPager, sqlcipher_process_page_ioerr, NULL, NULL, NULL);
+    sqlite3pager_error(pPager, SQLITE_IOERR); /* IOERR is the only valid pager error in this case */
+    rc = SQLITE_MISUSE;
+    db->errCode = rc;
+    goto error;
   }
 
   if((rc = sqlcipher_ctx_init(&ctx, pDb, zKey, nKey)) != SQLITE_OK) {
