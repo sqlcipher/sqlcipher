@@ -91,6 +91,8 @@ struct sqlcipher_provider {
 };
 
 /* public interfaces called externally */
+/* while these functions are public, they should not be called directly by applications and
+ * should only be called by sqlite3 itself */
 int sqlcipher_extra_init(const char*);
 void sqlcipher_extra_shutdown(void);
 void sqlcipher_init_memmethods(void);
