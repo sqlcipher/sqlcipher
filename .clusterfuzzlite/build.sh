@@ -24,7 +24,7 @@ export CFLAGS="$CFLAGS -DSQLITE_MAX_LENGTH=128000000 \
 # - SQLCIPHER_FUZZ to limit number of kdf iterations the fuzzer can set.
 # - SQLCIPHER_OMIT_MALLOC omit private heap so asan has a better chance of catching errors
 export CFLAGS="$CFLAGS -DSQLITE_HAS_CODEC \
-  -DSQLITE_EXTRA_INIT=sqlcipher_extra_init -DSQLITE_EXTRA_SHUTDOWN=sqlcipher_extra_shutdown \
+  -DSQLITE_EXTRA_INIT_MUTEXED=sqlcipher_extra_init -DSQLITE_EXTRA_INIT=sqlcipher_extra_init -DSQLITE_EXTRA_SHUTDOWN=sqlcipher_extra_shutdown \
   -DSQLITE_DIRECT_OVERFLOW_READ=0 -DSQLITE_USE_URI -DSQLCIPHER_CRYPTO_OPENSSL \
   -DSQLCIPHER_TEST -DSQLCIPHER_OMIT_LOG -DSQLCIPHER_FUZZ -DSQLCIPHER_OMIT_MALLOC \
   -I$SRC/openssl/include"
