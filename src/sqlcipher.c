@@ -63,8 +63,16 @@
 #include "pager.h"
 #include "vdbeInt.h"
 
-#if !defined(SQLITE_EXTRA_INIT) || !defined(SQLITE_EXTRA_SHUTDOWN)
-#error "SQLCipher must be compiled with -DSQLITE_EXTRA_INIT=sqlcipher_extra_init -DSQLITE_EXTRA_SHUTDOWN=sqlcipher_extra_shutdown"
+#if !defined(SQLITE_EXTRA_INIT) && !defined(SQLITE_EXTRA_INIT_MUTEXED)
+#error "SQLCipher must be compiled with at least -DSQLITE_EXTRA_INIT=sqlcipher_extra_init, but -DSQLITE_EXTRA_INIT_MUTEXED=sqlcipher_extra_init is strongly recommended"
+#endif
+
+#if defined(SQLITE_EXTRA_INIT_MUTEXED) && !defined(SQLITE_EXTRA_INIT)
+#error "SQLCipher must be compiled with both -DSQLITE_EXTRA_INIT_MUTEXED=sqlcipher_extra_init and -DSQLITE_EXTRA_INIT=sqlcipher_extra_init"
+#endif
+
+#if !defined(SQLITE_EXTRA_SHUTDOWN)
+#error "SQLCipher must be compiled with -DSQLITE_EXTRA_SHUTDOWN=sqlcipher_extra_shutdown"
 #endif
 
 #if !defined(SQLITE_THREADSAFE) || !(SQLITE_THREADSAFE == 1 || SQLITE_THREADSAFE == 2)
@@ -592,22 +600,43 @@ static int sqlcipher_export_init(sqlite3* db, char** errmsg, const struct sqlite
 #endif
 
 
-/* The extra_init function is called by sqlite3_init automaticay by virtue of
- * being defined with SQLITE_EXTRA_INIT. This function sets up 
- * static mutexes used internally by SQLCipher and initializes
- * the internal private heap */
+/* The extra_init function is called by sqlite3_init automatically by
+ * defining SQLITE_EXTRA_INIT_MUTEXED and/or SQLITE_EXTRA_INIT. This function initializes
+ * logging, static mutexes, private heap, and the default cryptographic provider
+ * used internally by SQLCipher.
+ *
+ * When compiled with SQLITE_EXTRA_INIT_MUTEXED defined, SQLITE_EXTRA_INIT must
+ * also be defined. In this case, the function will be called twice. The first pass
+ * through will be via SQLITE_EXTRA_INIT_MUTEXED which will occur while
+ * main.c:sqlite3_initialize()'s isInit == 0, and guarded by the
+ * initializer's mutex, so no connection can reach the codec before
+ * initialization completes. The second pass through will be from the later SQLITE_EXTRA_INIT
+ * and will only set up the extension functions. */
 int sqlcipher_extra_init(const char* arg) {
   int rc = SQLITE_OK, i=0;
   void* provider_ctx = NULL;
   int mutex_held = 0;
 
+
+#ifndef SQLITE_EXTRA_INIT_MUTEXED
+  /* if _MUTEXED option is not defined (i.e. only SQLITE_EXTRA_INIT)
+   * then enter the master mutex internally, otherwise skip because
+   * the first call runs under the process init mutex in
+   * sqlite3_initialize(). */
   sqlite3_mutex_enter(sqlite3_mutex_alloc(SQLITE_MUTEX_STATIC_MASTER));
   mutex_held = 1;
+#endif
 
   if(sqlcipher_init) {
-    /* if this init routine already completed successfully return immediately */
-    sqlite3_mutex_leave(sqlite3_mutex_alloc(SQLITE_MUTEX_STATIC_MASTER));
-    return SQLITE_OK;
+    /* for a second call of this function, the init routine already completed
+     * initialization, but the first run through didn't call extension
+     * registration, so do that. note that the second call does not require locking.
+     * this is not reachable unless SQLITE_EXTRA_INIT_MUTEXED is defined */
+    if(mutex_held) {
+      sqlite3_mutex_leave(sqlite3_mutex_alloc(SQLITE_MUTEX_STATIC_MASTER));
+      mutex_held = 0;
+    }
+    goto autoext;
   }
 
   /* only register cleanup handlers once per process */
@@ -730,20 +759,44 @@ int sqlcipher_extra_init(const char* arg) {
   default_provider->ctx_free(&provider_ctx);
   provider_ctx = NULL;
 
-  /* leave the master mutex so we can proceed with auto extension registration */
-  sqlite3_mutex_leave(sqlite3_mutex_alloc(SQLITE_MUTEX_STATIC_MASTER));
-  mutex_held = 0;
-
-  /* finally, extension registration occurs outside of the mutex because it is
-   * uses SQLITE_MUTEX_STATIC_MASTER itself */
-  sqlite3_auto_extension((void (*)(void))sqlcipher_export_init);
-
   sqlcipher_init = 1;
   sqlcipher_shutdown = 0;
 
+  /* leave the master mutex so we can proceed with auto extension registration */
+  if(mutex_held) {
+    sqlite3_mutex_leave(sqlite3_mutex_alloc(SQLITE_MUTEX_STATIC_MASTER));
+    mutex_held = 0;
+  }
+
+#ifdef SQLITE_EXTRA_INIT_MUTEXED
+  /* if compiled with SQLITE_EXTRA_INIT_MUTEXED then skip sqlite3_auto_extension
+   * registration on the first invocation. that code will be hit the second time around
+   * when the SQLITE_EXTRA_INIT call happens. */
+  sqlcipher_log(SQLCIPHER_LOG_TRACE, SQLCIPHER_LOG_CORE, "%s: initialization complete, deferring extension function registration", __func__);
+  goto exitok;
+#endif
+
+autoext:
+  /* extension registration must occur outside of the mutex because sqlite3_auto_extension
+   * locks internally. this will either occur:
+   * 1. immediately after the mutex is released when SQLITE_EXTRA_INIT_MUTEXED is NOT defined, or
+   * 2. on the second call to this function when SQLITE_EXTRA_INIT_MUTEXED is defined
+   *    due to the additional invocation by SQLITE_EXTRA_INIT
+   * sqlite3_auto_extension is a harmless noop if called multiple times. note that this branch
+   * must never allow entry to the error label below or it will corrupt the library state */
+  sqlcipher_log(SQLCIPHER_LOG_TRACE, SQLCIPHER_LOG_CORE, "%s: registering extension function(s)", __func__);
+  sqlite3_auto_extension((void (*)(void))sqlcipher_export_init);
+
+#ifdef SQLITE_EXTRA_INIT_MUTEXED
+exitok:
+#endif
+
   return SQLITE_OK;
- 
+
 error:
+  /* error label may only be used if an error occurs during the first init call
+   * because it is not safe to tear down these internal structures once sqlcipher_init is set. */
+
   /* if a provider was allocated by SQLCipher and we end up in an error state kill it*/
   if(provider_ctx && default_provider) default_provider->ctx_free(&provider_ctx);
 
@@ -1172,7 +1225,7 @@ void *sqlcipher_malloc(sqlite3_uint64 size) {
     }
     private_heap_alloc += alloc_sz;
     private_heap_allocs++;
-    sqlcipher_log(SQLCIPHER_LOG_TRACE, SQLCIPHER_LOG_MEMORY, "%s allocated %llu bytes (%u used) on private heap at %p", __func__, size, alloc_sz, alloc);
+    sqlcipher_log(SQLCIPHER_LOG_TRACE, SQLCIPHER_LOG_MEMORY, "%s allocated %llu bytes (%lu used) on private heap at %p", __func__, size, (unsigned long) alloc_sz, alloc);
   }
 
   sqlcipher_log(SQLCIPHER_LOG_TRACE, SQLCIPHER_LOG_MUTEX, "%s: leaving SQLCIPHER_MUTEX_MEM", __func__);
@@ -1744,7 +1797,7 @@ static void sqlcipher_ctx_set_error(sqlite3 *db, Db *pDb, sqlcipher_ctx *ctx, in
   }
 }
 
-static int sqlcipher_ctx_init_kdf_salt(sqlcipher_ctx *ctx) {
+static int sqlcipher_ctx_init_kdf_salt(sqlcipher_ctx *ctx, int read_header) { 
   sqlite3_file *fd = sqlite3PagerFile(ctx->pPager);
   int rc;
 
@@ -1754,7 +1807,7 @@ static int sqlcipher_ctx_init_kdf_salt(sqlcipher_ctx *ctx) {
 
   /* read salt from header, if present, otherwise generate a new random salt */
   sqlcipher_log(SQLCIPHER_LOG_DEBUG, SQLCIPHER_LOG_CORE, "%s: obtaining salt", __func__);
-  if(fd == NULL || fd->pMethods == 0 || sqlite3OsRead(fd, ctx->kdf_salt, ctx->kdf_salt_sz, 0) != SQLITE_OK) {
+  if(!read_header || fd == NULL || fd->pMethods == 0 || sqlite3OsRead(fd, ctx->kdf_salt, ctx->kdf_salt_sz, 0) != SQLITE_OK) {
     sqlcipher_log(SQLCIPHER_LOG_DEBUG, SQLCIPHER_LOG_CORE, "%s: unable to read salt from file header, generating random", __func__);
     if((rc = ctx->provider->random(ctx->provider_ctx, ctx->kdf_salt, ctx->kdf_salt_sz)) != SQLITE_OK) {
       sqlcipher_log(SQLCIPHER_LOG_ERROR, SQLCIPHER_LOG_CORE, "%s: error %d retrieving random bytes from provider", __func__, rc);
@@ -1780,7 +1833,7 @@ static int sqlcipher_ctx_set_kdf_salt(sqlcipher_ctx *ctx, unsigned char *salt, i
 static int sqlcipher_ctx_get_kdf_salt(sqlcipher_ctx *ctx, void** salt) {
   int rc = SQLITE_OK;
   if(!SQLCIPHER_FLAG_GET(ctx->flags, CIPHER_FLAG_HAS_KDF_SALT)) {
-    if((rc = sqlcipher_ctx_init_kdf_salt(ctx)) != SQLITE_OK) {
+    if((rc = sqlcipher_ctx_init_kdf_salt(ctx, 1)) != SQLITE_OK) {
       sqlcipher_log(SQLCIPHER_LOG_ERROR, SQLCIPHER_LOG_CORE, "%s: error %d from sqlcipher_ctx_init_kdf_salt", __func__, rc);
     }
   }
@@ -2256,7 +2309,7 @@ static int sqlcipher_cipher_ctx_key_derive(sqlcipher_ctx *ctx, cipher_ctx *c_ctx
 
   /* if necessary, initialize the salt from the header or random source */
   if(!SQLCIPHER_FLAG_GET(ctx->flags, CIPHER_FLAG_HAS_KDF_SALT)) {
-    if((rc = sqlcipher_ctx_init_kdf_salt(ctx)) != SQLITE_OK) {
+    if((rc = sqlcipher_ctx_init_kdf_salt(ctx, 1)) != SQLITE_OK) {
       sqlcipher_log(SQLCIPHER_LOG_ERROR, SQLCIPHER_LOG_CORE, "%s: error %d from sqlcipher_ctx_init_kdf_salt", __func__, rc);
       goto error;
     }
@@ -4121,6 +4174,12 @@ static void* sqlcipher_process_page(void *iCtx, void *data, Pgno pgno, int mode,
     } else {
       rc = SQLITE_IOERR; 
     }
+    goto cleanup;
+  }
+
+  /* encrypting before the salt is known means no page was read, so the file has no header yet */
+  if((mode == SQLCIPHER_WRITE_OP || mode == SQLCIPHER_JOURNAL_OP) && (rc = sqlcipher_ctx_init_kdf_salt(ctx, 0)) != SQLITE_OK) {
+    sqlcipher_ctx_set_error(NULL, NULL, ctx, rc);
     goto cleanup;
   }
 

@@ -56,7 +56,6 @@ set init_err      {{1 {disk I/O error}}}
 # invalid plaintext header errors return an I/O error to prevent issues with recovery
 set hdr_err {{1 {disk I/O error}}}
 
-
 set testdir [file dirname $argv0]
 set sampleDir [file normalize [file dirname [file dirname $argv0]]]/sqlcipher-resources
 
