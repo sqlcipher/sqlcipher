@@ -1291,5 +1291,66 @@ do_test init-failure-no-mem-leak {
 db close
 file delete -force test.db
 
+# reproduce simplified test case from https://github.com/sqlcipher/sqlcipher/issues/635 
+# trigger a decrypt failure during playback should report corruption but leave the database file
+# intact with original data
+do_test rollback-savepoint-decrypt-failure {
+  sqlite_orig db test.db
+  set rc {}
+
+  execsql "
+    PRAGMA key = $hexkey;
+    CREATE TABLE t1(a);
+    CREATE TRIGGER d1 BEFORE DELETE ON t1 BEGIN SELECT RAISE(ABORT,'trigger d1'); END;
+    SAVEPOINT s;
+    DROP TRIGGER d1;
+    PRAGMA cipher_test_on = fail_decrypt;
+    ROLLBACK TO s;
+  "
+  lappend rc [catchsql { SELECT count(*) FROM sqlite_master WHERE type = 'trigger'; }]
+  db close
+
+  sqlite_orig db test.db
+  lappend rc [execsql "
+    PRAGMA cipher_test_off = fail_decrypt;
+    PRAGMA key = $hexkey;
+    SELECT count(*) FROM sqlite_master WHERE type = 'trigger';
+    PRAGMA integrity_check;
+  "]
+} {{1 {database disk image is malformed}} {ok 1 ok}}
+db close
+file delete -force test.db
+
+# reproduce simplified test case from https://github.com/sqlcipher/sqlcipher/issues/635
+# repeatedly reinitialize subjournal pages that are in cache during a savepoint rollback.
+# with the unfixed ordering the page would be reinitialized with ciphertext before
+# decryption, and in about 1 out of 4-5K iterations the ciphertext would have the appearance
+# of a valid page header, causing this to fail with a SQLITE_CORRUPT error
+do_test rollback-savepoint-schema-failure {
+  sqlite_orig db test.db
+  set rc {}
+
+  execsql "
+    PRAGMA key = $hexkey;
+    CREATE TABLE t1(a);
+    CREATE TRIGGER d1 BEFORE DELETE ON t1 BEGIN SELECT RAISE(ABORT,'trigger d1'); END;
+  "
+
+  for {set i 0} {$i < 20000} {incr i} {
+    execsql {
+      SAVEPOINT s;
+      DROP TRIGGER d1;
+      ROLLBACK TO s;
+      RELEASE s;
+    }
+  }
+
+  # verify the trigger is present after all rollbacks finish and the main database must be intact
+  lappend rc [execsql { SELECT count(*) FROM sqlite_master WHERE type = 'trigger'; }]
+  lappend rc [execsql { PRAGMA integrity_check; }]
+} {1 ok}
+db close
+file delete -force test.db
+
 finish_test
 
