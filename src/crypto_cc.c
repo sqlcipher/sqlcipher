@@ -56,20 +56,20 @@ static const char* sqlcipher_cc_get_provider_version(void *ctx) {
   /* macOS uses com.apple.security with a lowercase s */
   CFBundleRef bundle = CFBundleGetBundleWithIdentifier(CFSTR("com.apple.security"));
   CFTypeRef bundle_ver;
-  const char *ver;
+  static char ver[128]; /* versions are short and have the format like 61438.82.1 */
 
   /* if the bundle wasn't identified, try secrurity with a capial S (works for iOS) */
   if(!bundle) {
     bundle = CFBundleGetBundleWithIdentifier(CFSTR("com.apple.Security"));
   }
 
-  /* If the bundle was resolved, retrieve the bundle version key then attempt to convert it to a C string.
-   * Note that it is possible for CFStringGetCString to return NULL (this is warned against extensively in the
-   * header), so  only return a value if the conversion was successful. */
+  /* If the bundle was resolved, retrieve the bundle version key then convert it to a C string
+   * using CFStringGetCString which should always succeed as long as the target buffer is
+   * large enough */
   if(
     bundle
     && (bundle_ver = CFBundleGetValueForInfoDictionaryKey(bundle, kCFBundleVersionKey))
-    && (ver = CFStringGetCStringPtr(bundle_ver, kCFStringEncodingUTF8))
+    && CFStringGetCString((CFStringRef)bundle_ver, ver, sizeof(ver), kCFStringEncodingUTF8)
   ) {
    return ver;
   }
