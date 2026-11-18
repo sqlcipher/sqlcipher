@@ -1868,5 +1868,36 @@ foreach mode {delete persist wal} {
 
 }
 
+# open a database, start a transaction and then
+# midflight change the plaintext header size to
+# cause it to appear corrupt, then rollback.
+foreach mode {delete wal} {
+  do_test rollback-corruption-$mode {
+    sqlite_orig db test.db
+    set rc {}
+
+    execsql "
+      PRAGMA key = $hexkey;
+      PRAGMA journal_mode = $mode;
+      PRAGMA cache_size = 0;
+      CREATE TABLE t1(a);
+      BEGIN;
+      PRAGMA cipher_plaintext_header_size=64;
+      CREATE TABLE t2(a);
+      PRAGMA cipher_plaintext_header_size=128;
+      ROLLBACK;
+    "
+    db close
+    sqlite_orig db test.db
+
+    execsql "
+      PRAGMA key = $hexkey;
+      PRAGMA integrity_check;
+      SELECT count(*) FROM sqlite_master;
+    "
+  } {ok ok 1}
+  db close
+  file delete -force test.db
+}
 
 finish_test

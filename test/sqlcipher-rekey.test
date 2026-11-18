@@ -679,7 +679,7 @@ foreach mode {delete wal} {
       PRAGMA page_size;
       PRAGMA journal_mode;
     "]
-  } "{ok 1} ok {1 {file is not a database}} {ok 10} {ok 10 8192 $mode}"
+  } "{ok 1} ok {1 {database disk image is malformed}} {ok 10} {ok 10 8192 $mode}"
   db close
   file delete -force test.db
 

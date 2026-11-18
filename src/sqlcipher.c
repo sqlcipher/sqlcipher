@@ -2158,12 +2158,13 @@ static int sqlcipher_page_cipher(sqlcipher_ctx *ctx, int for_ctx, Pgno pgno, int
          and return SQLITE_ERROR to the caller */
       sqlcipher_log(SQLCIPHER_LOG_ERROR, SQLCIPHER_LOG_CORE, "%s: hmac check failed for pgno=%d", __func__, pgno);
 
-      /* if the HMAC fails to verify on the first page, report SQLITE_NOTADB indicating that the file is either not encrypted
-       * or the key is incorrect. If the failure occurs on a higher number page we assume that the first page has already
+      /* if the HMAC fails to verify on the first page, and the key has not been used to decrypt before, then this function
+       * should report SQLITE_NOTADB indicating that the file is either not encrypted or the key is incorrect. 
+       * OTOH if the failure occurs after key use or on a higher number page we assume that the first page has already
        * been successfully decrypted and verified, and thus, the failure on a higher number page represents a database
        * file corruption. This differentiation matches the behavior of SQLCipher pre-v5, where the error codes were
        * returned by SQLite instead of directly by SQLCipher through the VFS */
-      rc = pgno == 1 ? SQLITE_NOTADB : SQLITE_CORRUPT;
+      rc = pgno == 1 && !SQLCIPHER_FLAG_GET(ctx->flags, CIPHER_FLAG_KEY_USED) ? SQLITE_NOTADB : SQLITE_CORRUPT;
       goto error;
     }
   } 
@@ -2248,10 +2249,10 @@ static int sqlcipher_page_cipher(sqlcipher_ctx *ctx, int for_ctx, Pgno pgno, int
       __func__, SQLCIPHER_FLAG_GET(ctx->flags, CIPHER_FLAG_AEAD) ? "cipher_aead" : "cipher",  mode, rc, pgno);
 
     /* if decryption fails the probably reason is an incorrect key or use of a non-encrypted database
-     * so adjust the error code accordingly. Returns NOTADB for the first page, CORRUPT for higher
-     * number pages consistent with explaination above in this function */
+     * so adjust the error code accordingly. Returns NOTADB for the first page IF the key has not been
+     * successfully used before, or CORRUPT for higher number pages consistent with explaination above in this function */
     if(mode == SQLCIPHER_DECRYPT) {
-      rc = (pgno == 1 ? SQLITE_NOTADB : SQLITE_CORRUPT);
+      rc = (pgno == 1 && !SQLCIPHER_FLAG_GET(ctx->flags, CIPHER_FLAG_KEY_USED) ? SQLITE_NOTADB : SQLITE_CORRUPT);
     }
 
     goto error;
