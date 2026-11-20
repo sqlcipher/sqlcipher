@@ -462,7 +462,35 @@ static volatile u32 private_heap_overflows = 0; /* number of overlow allocations
 static volatile int sqlcipher_init = 0;
 static volatile int sqlcipher_shutdown = 0;
 static volatile int sqlcipher_cleanup = 0;
+static volatile unsigned int sqlcipher_ref_count = 0;
 static int sqlcipher_init_error = SQLITE_ERROR;
+
+static inline void sqlcipher_ref_count_up() {
+  sqlcipher_log(SQLCIPHER_LOG_TRACE, SQLCIPHER_LOG_MUTEX, "%s: entering SQLCIPHER_MUTEX_CONTEXT", __func__);
+  sqlite3_mutex_enter(sqlcipher_mutex(SQLCIPHER_MUTEX_CONTEXT));
+  sqlcipher_log(SQLCIPHER_LOG_TRACE, SQLCIPHER_LOG_MUTEX, "%s: entered SQLCIPHER_MUTEX_CONTEXT", __func__);
+
+  sqlcipher_ref_count++;
+  sqlcipher_log(SQLCIPHER_LOG_TRACE, SQLCIPHER_LOG_CORE, "%s: incremented sqlcipher_ref_count to %u", __func__, sqlcipher_ref_count);
+
+  sqlcipher_log(SQLCIPHER_LOG_TRACE, SQLCIPHER_LOG_MUTEX, "%s: leaving SQLCIPHER_MUTEX_CONTEXT", __func__);
+  sqlite3_mutex_leave(sqlcipher_mutex(SQLCIPHER_MUTEX_CONTEXT));
+  sqlcipher_log(SQLCIPHER_LOG_TRACE, SQLCIPHER_LOG_MUTEX, "%s: leaving SQLCIPHER_MUTEX_CONTEXT", __func__);
+}
+
+static inline void sqlcipher_ref_count_down() {
+  sqlcipher_log(SQLCIPHER_LOG_TRACE, SQLCIPHER_LOG_MUTEX, "%s: entering SQLCIPHER_MUTEX_CONTEXT", __func__);
+  sqlite3_mutex_enter(sqlcipher_mutex(SQLCIPHER_MUTEX_CONTEXT));
+  sqlcipher_log(SQLCIPHER_LOG_TRACE, SQLCIPHER_LOG_MUTEX, "%s: entered SQLCIPHER_MUTEX_CONTEXT", __func__);
+
+  assert(sqlcipher_ref_count > 0); /* alert in debug mode in case a future bookkeeping error ever causes the count to unbalance */
+  sqlcipher_ref_count--;
+  sqlcipher_log(SQLCIPHER_LOG_TRACE, SQLCIPHER_LOG_CORE, "%s: decremented sqlcipher_ref_count to %u", __func__, sqlcipher_ref_count);
+
+  sqlcipher_log(SQLCIPHER_LOG_TRACE, SQLCIPHER_LOG_MUTEX, "%s: leaving SQLCIPHER_MUTEX_CONTEXT", __func__);
+  sqlite3_mutex_leave(sqlcipher_mutex(SQLCIPHER_MUTEX_CONTEXT));
+  sqlcipher_log(SQLCIPHER_LOG_TRACE, SQLCIPHER_LOG_MUTEX, "%s: leaving SQLCIPHER_MUTEX_CONTEXT", __func__);
+}
 
 static void sqlcipher_internal_free(void *, sqlite_uint64);
 static void *sqlcipher_internal_malloc(sqlite_uint64);
@@ -534,15 +562,36 @@ sqlite3_mutex* sqlcipher_mutex(int mutex) {
   return sqlcipher_static_mutex[mutex];
 }
 
-static void sqlcipher_atexit(void) {
-  sqlcipher_log(SQLCIPHER_LOG_DEBUG, SQLCIPHER_LOG_CORE, "%s: calling sqlcipher_extra_shutdown()", __func__);
+static void sqlcipher_extra_shutdown_checked(void) {
+  int count = 0;
+
+  sqlcipher_log(SQLCIPHER_LOG_TRACE, SQLCIPHER_LOG_MUTEX, "%s: entering SQLCIPHER_MUTEX_CONTEXT", __func__);
+  sqlite3_mutex_enter(sqlcipher_mutex(SQLCIPHER_MUTEX_CONTEXT));
+  sqlcipher_log(SQLCIPHER_LOG_TRACE, SQLCIPHER_LOG_MUTEX, "%s: entered SQLCIPHER_MUTEX_CONTEXT", __func__);
+
+  count = sqlcipher_ref_count;
+
+  sqlcipher_log(SQLCIPHER_LOG_TRACE, SQLCIPHER_LOG_MUTEX, "%s: leaving SQLCIPHER_MUTEX_CONTEXT", __func__);
+  sqlite3_mutex_leave(sqlcipher_mutex(SQLCIPHER_MUTEX_CONTEXT));
+  sqlcipher_log(SQLCIPHER_LOG_TRACE, SQLCIPHER_LOG_MUTEX, "%s: leaving SQLCIPHER_MUTEX_CONTEXT", __func__);
+
+  if(count > 0) {
+    sqlcipher_log(SQLCIPHER_LOG_INFO, SQLCIPHER_LOG_CORE, "%s: sqlcipher has %u unfinalized contexts, skipping shutdown", __func__, count);
+    return;
+  }
+
   sqlcipher_extra_shutdown();
+}
+
+static void sqlcipher_atexit(void) {
+  sqlcipher_log(SQLCIPHER_LOG_DEBUG, SQLCIPHER_LOG_CORE, "%s: calling sqlcipher_extra_shutdown_checked()", __func__);
+  sqlcipher_extra_shutdown_checked();
 }
 
 #if !defined(__wasm__)
 static void sqlcipher_fini(void) {
-  sqlcipher_log(SQLCIPHER_LOG_DEBUG, SQLCIPHER_LOG_CORE, "%s: calling sqlcipher_extra_shutdown()", __func__);
-  sqlcipher_extra_shutdown();
+  sqlcipher_log(SQLCIPHER_LOG_DEBUG, SQLCIPHER_LOG_CORE, "%s: calling sqlcipher_extra_shutdown_checked()", __func__);
+  sqlcipher_extra_shutdown_checked();
 }
 #endif
 
@@ -551,8 +600,8 @@ static void sqlcipher_fini(void) {
   BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
     switch (fdwReason) {
       case DLL_PROCESS_DETACH:
-        sqlcipher_log(SQLCIPHER_LOG_DEBUG, SQLCIPHER_LOG_CORE, "%s: calling sqlcipher_extra_shutdown()", __func__);
-        sqlcipher_extra_shutdown();
+        sqlcipher_log(SQLCIPHER_LOG_DEBUG, SQLCIPHER_LOG_CORE, "%s: calling sqlcipher_extra_shutdown_checked()", __func__);
+        sqlcipher_extra_shutdown_checked();
         break;
       default:
         break;
@@ -844,8 +893,15 @@ void sqlcipher_extra_shutdown(void) {
 
   /* if sqlcipher hasn't been initialized or the shutdown already completed exit early */
   if(!sqlcipher_init || sqlcipher_shutdown) {
-    goto cleanup;
+    sqlcipher_log(SQLCIPHER_LOG_TRACE, SQLCIPHER_LOG_CORE, "%s: sqlcipher not initialized or already shutdown, skipping shutdown", __func__);
+    return;
   }
+
+  /* immediately set status to prevent ongoing use and concurrent shutdowns */
+  sqlcipher_init = 0;
+  sqlcipher_init_error = SQLITE_ERROR;
+  sqlcipher_shutdown = 1;
+  sqlcipher_log(SQLCIPHER_LOG_TRACE, SQLCIPHER_LOG_CORE, "%s: shutting down sqlcipher", __func__);
 
   if(sqlcipher_shield_mask) {
     sqlcipher_internal_free(sqlcipher_shield_mask, sqlcipher_shield_mask_sz);
@@ -908,11 +964,6 @@ void sqlcipher_extra_shutdown(void) {
       sqlcipher_static_mutex[i] = NULL;
     }
   }
-
-cleanup: 
-  sqlcipher_init = 0;
-  sqlcipher_init_error = SQLITE_ERROR;
-  sqlcipher_shutdown = 1;
 }
 
 
@@ -4370,6 +4421,7 @@ static void sqlcipher_free_codec_arg(void *pCodecArg) {
   }
 
   sqlcipher_ctx_free(&ctx); /* wipe and free allocated memory for the context */
+  sqlcipher_ref_count_down();
 
   if(mutex) {
     sqlcipher_log(SQLCIPHER_LOG_TRACE, SQLCIPHER_LOG_MUTEX, "%s: leaving mutex %p", __func__, mutex);
@@ -4469,6 +4521,7 @@ int sqlcipher_db_attach(sqlite3* db, int nDb, const void *zKey, int nKey) {
       sqlcipher_ctx_free(&ctx);
       ctx = NULL;
       sqlcipher_pager_set_codec(pPager, NULL, NULL, NULL, NULL); /* clear codec state on Pager */
+      sqlcipher_ref_count_down();
     }
   }
 
@@ -4521,6 +4574,7 @@ int sqlcipher_db_attach(sqlite3* db, int nDb, const void *zKey, int nKey) {
   sqlite3BtreeSetAutoVacuum(pDb->pBt, SQLITE_DEFAULT_AUTOVACUUM);
  
   sqlcipher_log(SQLCIPHER_LOG_DEBUG, SQLCIPHER_LOG_CORE, "%s: calling sqlcipher_pager_set_codec()", __func__);
+  sqlcipher_ref_count_up();
   sqlcipher_pager_set_codec(pPager, sqlcipher_process_page, NULL, sqlcipher_free_codec_arg, (void *) ctx);
 
   goto cleanup;
@@ -4987,6 +5041,7 @@ cleanup:
         /* the origin pager still is still setup for encyption, free and uninstall sqlcipher so it can be used normally */
         sqlcipher_pager_set_codec(pPager, NULL, NULL, NULL, NULL); /* clear codec state on Pager */
         sqlcipher_ctx_free(&ctx);
+        sqlcipher_ref_count_down();
         ctx = NULL;
         break;
       case REKEY_E2E:
@@ -5040,6 +5095,7 @@ cleanup:
       if(ctx) {
         sqlcipher_pager_set_codec(pPager, NULL, NULL, NULL, NULL); /* clear codec state on Pager */
         sqlcipher_ctx_free(&ctx);
+        sqlcipher_ref_count_down();
         ctx = NULL;
       }
     }

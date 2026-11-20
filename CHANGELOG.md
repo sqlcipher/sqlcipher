@@ -60,6 +60,19 @@ production releases.
 Library integrators that manage `SONAME` are advised to update the version at build time
 using `-soname` or `./configure --soname` for this release.
 
+## [4.21.0] - (November 2026 - [4.21.0 changes])
+- Fix a rare cache corruption where the rollback of a schema modification could cause
+  the statements to fail with `SQLITE_CORRUPT` while the underlying database is intact
+- Allow initialization using the `SQLITE_EXTRA_INIT_MUTEXED` macro to avoid a race
+  condition between concurrent connection (note that `SQLITE_EXTRA_INIT` is still required)
+- Block `PRAGMA cipher_migrate` when the main database is read-only
+- Keep URI parameters when `cipher_migrate` reopens the main database
+- When using VFS database file preallocation, generate the random salt when the
+  first page is encrypted, prior to a read operation
+- Skip automatic cleanup when keyed connections remain open at process exit
+- Improve reliability of the CommonCrypto provider version fetch
+- Adjust trace level `sqlcipher` log format for memory allocation
+
 ## [4.20.0] - (October 2026 - [4.20.0 changes])
 - Update SQLite baseline to 3.54.1
 - Avoid deferred error when `PRAGMA cipher_migrate` fails before migrating
@@ -434,6 +447,8 @@ using `-soname` or `./configure --soname` for this release.
 [5.0.0-beta.1 changes]: https://github.com/sqlcipher/sqlcipher/compare/v5.0.0-beta...v5.0.0-beta.1
 [5.0.0-beta]: https://github.com/sqlcipher/sqlcipher/tree/v5.0.0-beta
 [5.0.0-beta changes]: https://github.com/sqlcipher/sqlcipher/compare/v4.19.0...v5.0.0-beta
+[4.21.0]: https://github.com/sqlcipher/sqlcipher/tree/v4.21.0
+[4.21.0 changes]: https://github.com/sqlcipher/sqlcipher/compare/v4.20.0...v4.21.0
 [4.20.0]: https://github.com/sqlcipher/sqlcipher/tree/v4.20.0
 [4.20.0 changes]: https://github.com/sqlcipher/sqlcipher/compare/v4.19.0...v4.20.0
 [4.19.0]: https://github.com/sqlcipher/sqlcipher/tree/v4.19.0
