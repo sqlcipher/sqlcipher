@@ -3623,6 +3623,24 @@ static void* sqlite3Codec(void *iCtx, void *data, Pgno pgno, int mode) {
 
   sqlcipher_log(SQLCIPHER_LOG_DEBUG, SQLCIPHER_LOG_CORE, "sqlite3Codec: pgno=%d, mode=%d, ctx->page_sz=%d", pgno, mode, ctx->page_sz);
 
+  /* if SQLCipher is using a plaintext header and it reads a database that has a different page size
+   * that that currently configured for this context, it is possible for SQLite's Btree page size to
+   * be reconfigured underneath SQLCipher, causing a buffer size mismatch. Guard against this by checking that
+   * the page size agrees between the two. we'll limit this check to operations on page one, since any change to page
+   * size will reset the pager, which forces a page 1 read. */
+  if(pgno == 1 && ctx->plaintext_header_sz > 0) {
+    int bt_page_sz = sqlite3BtreeGetPageSize(ctx->pBt);
+    if(bt_page_sz != ctx->page_sz) {
+      sqlcipher_log(SQLCIPHER_LOG_ERROR, SQLCIPHER_LOG_CORE, "%s: error page size mismatch btree = %d, ctx = %d", __func__, bt_page_sz, ctx->page_sz);
+      sqlcipher_codec_ctx_set_error(ctx, SQLITE_IOERR);
+      if(mode == CODEC_READ_OP) {
+        sqlcipher_memset(pData, 0, bt_page_sz);
+        out = pData;
+      }
+      goto cleanup;
+    }
+  }
+
   if(ctx->error != SQLITE_OK) {
     sqlcipher_log(SQLCIPHER_LOG_ERROR, SQLCIPHER_LOG_CORE, "%s: identified deferred error condition: %d mode=%d", __func__, ctx->error, mode);
     sqlcipher_codec_ctx_set_error(ctx, ctx->error);

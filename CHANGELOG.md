@@ -13,6 +13,8 @@ Notable changes to this project are documented in this file.
 - Skip automatic cleanup when keyed connections remain open at process exit
 - Improve reliability of the CommonCrypto provider version fetch
 - Adjust trace level `sqlcipher` log format for memory allocation
+- Block and refuse to process if there is a page size mismatch between a
+  plaintext header and the current SQLCipher context
 
 ## [4.20.0] - (October 2026 - [4.20.0 changes])
 - Update SQLite baseline to 3.54.1

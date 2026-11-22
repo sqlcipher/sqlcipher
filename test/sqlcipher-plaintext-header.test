@@ -470,4 +470,28 @@ do_test plaintext-header-size-salt-first-op {
 db close
 file delete -force test.db
 
+# prevent a page size mistmatch from occuring when a keyed
+# sqlcipher connection configure for plaintext header
+# reads a plaintext database with a smaller page size
+do_test prevent-page-resize {
+  sqlite_orig db test.db
+  set rc {}
+
+  execsql "
+    PRAGMA page_size = 1024;
+    CREATE TABLE t1(a);
+  "
+  db close
+
+  sqlite_orig db test.db
+  catchsql "
+    PRAGMA key = $hexkey;
+    PRAGMA cipher_use_hmac = OFF;
+    PRAGMA cipher_plaintext_header_size=32;
+    CREATE TABLE t2(a);
+  "
+} {1 {file is not a database}}
+db close
+file delete -force test.db
+
 finish_test
