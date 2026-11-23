@@ -4634,6 +4634,20 @@ int sqlcipher_find_db_index(sqlite3 *db, const char *zDb) {
   return -1;
 }
 
+static Db* sqlcipher_find_db(sqlite3 *db, const char *zDb, int *db_index) {
+  int idx = -1;
+  Db *pDb = NULL;
+  if((idx = sqlcipher_find_db_index(db, zDb)) >= 0) {
+    pDb = &db->aDb[idx];
+    sqlcipher_log(SQLCIPHER_LOG_TRACE, SQLCIPHER_LOG_CORE, "%s: pDb=%p for zDb=%s db_index:%d", __func__, pDb, zDb ? zDb : "main", idx);
+  } else {
+    sqlcipher_log(SQLCIPHER_LOG_ERROR, SQLCIPHER_LOG_CORE, "%s: invalid database zDb=%s", __func__, zDb ? zDb : "main");
+  }
+  if(db_index) *db_index = idx;
+  return pDb;
+}
+
+
 /* Based directly on uriParameter from main.c */
 static const char *sqlcipher_uri_parameter(const char *zFilename, const char *zParam){
   zFilename += sqlite3Strlen30(zFilename) + 1;
@@ -4762,15 +4776,10 @@ int sqlite3_rekey_v2(sqlite3 *db, const char *zDb, const void *pKey, int nKey) {
     sqlcipher_log(SQLCIPHER_LOG_ERROR, SQLCIPHER_LOG_CORE, "%s: invalid database handle", __func__);
     return SQLITE_MISUSE;
   }
-
-  db_index = sqlcipher_find_db_index(db, zDb);
-  if(!(db_index >= 0 && db_index < db->nDb)) {
-    sqlcipher_log(SQLCIPHER_LOG_ERROR, SQLCIPHER_LOG_CORE, "%s: invalid database zDb=%p", __func__, zDb);
+ 
+  if(!(pDb = sqlcipher_find_db(db, zDb, &db_index))) {
     return SQLITE_MISUSE;
   }
-
-  pDb = &db->aDb[db_index];
-  sqlcipher_log(SQLCIPHER_LOG_DEBUG, SQLCIPHER_LOG_CORE, "%s: database zDb=%p db_index:%d", __func__, zDb, db_index);
 
   if(!pDb->pBt) {
     sqlcipher_log(SQLCIPHER_LOG_ERROR, SQLCIPHER_LOG_CORE, "%s: invalid database btree pDb=%p", __func__, pDb);
@@ -4821,12 +4830,15 @@ int sqlite3_rekey_v2(sqlite3 *db, const char *zDb, const void *pKey, int nKey) {
   /* determine what mode to operate in */
   if(!ctx) {
     /* no attached sqlcipher context means plaintext database conversion to encrypted */
+    sqlcipher_log(SQLCIPHER_LOG_INFO, SQLCIPHER_LOG_CORE, "%s: rekey mode REKEY_P2E", __func__);
     rekey_mode = REKEY_P2E;
   } else if(!(pKey && nKey)) {
     /* attached sqlcipher context but no target key means encrypted to plaintext */
+    sqlcipher_log(SQLCIPHER_LOG_INFO, SQLCIPHER_LOG_CORE, "%s: rekey mode REKEY_E2P", __func__);
     rekey_mode = REKEY_E2P;
   } else {
     /* encrypted to encrypted */
+    sqlcipher_log(SQLCIPHER_LOG_INFO, SQLCIPHER_LOG_CORE, "%s: rekey mode REKEY_E2E", __func__);
     rekey_mode = REKEY_E2E;
   }
 
@@ -4844,7 +4856,7 @@ int sqlite3_rekey_v2(sqlite3 *db, const char *zDb, const void *pKey, int nKey) {
     }
 
     if((rc = sqlite3_prepare(db, get_journal_sql, -1, &stmt, NULL)) != SQLITE_OK) {
-      sqlcipher_log(SQLCIPHER_LOG_ERROR, SQLCIPHER_LOG_CORE, "%s: %s failed to prepare journal mode query for database %d", __func__, set_journal_delete_sql, rc);
+      sqlcipher_log(SQLCIPHER_LOG_ERROR, SQLCIPHER_LOG_CORE, "%s: %s failed to prepare journal mode query for database %d", __func__, get_journal_sql, rc);
       goto cleanup;
     }
 
@@ -4929,6 +4941,14 @@ int sqlite3_rekey_v2(sqlite3 *db, const char *zDb, const void *pKey, int nKey) {
       sqlcipher_log(SQLCIPHER_LOG_ERROR, SQLCIPHER_LOG_CORE, "%s: %s failed for unencrypted db %d", __func__, vacuum_sql, rc);
       goto cleanup;
     } 
+
+    /* VACUUM attaches a temporary database and can realloc db->aDb, invalidating pDb */
+    if(!(pDb = sqlcipher_find_db(db, zDb, &db_index))) {
+      sqlcipher_log(SQLCIPHER_LOG_ERROR, SQLCIPHER_LOG_CORE, "%s: invalid database zDb=%s", __func__, zDb ? zDb : "main");
+      rc = SQLITE_ERROR;
+      goto cleanup;
+    }
+    sqlcipher_log(SQLCIPHER_LOG_DEBUG, SQLCIPHER_LOG_CORE, "%s: reloaded pDb=%p for zDb=%s", __func__, pDb, zDb ? zDb : "main");
 
     /* attach new codec */  
     if((rc = sqlcipher_db_attach(db, db_index, pKey, nKey)) != SQLITE_OK) {
@@ -5047,7 +5067,13 @@ cleanup:
   if(get_journal_sql) sqlite3_free(get_journal_sql);
   if(stmt) sqlite3_finalize(stmt); 
 
-  if(rc == SQLITE_OK && (rc = sqlite3BtreeCommit(pDb->pBt)) == SQLITE_OK) {
+  /* a failed VACUUM operation could leave a stale pDb pointer, reload it before attempting cleanup */
+  if(rekey_mode == REKEY_P2E && !(pDb = sqlcipher_find_db(db, zDb, &db_index))) {
+    sqlcipher_log(SQLCIPHER_LOG_ERROR, SQLCIPHER_LOG_CORE, "%s: invalid database zDb=%s", __func__, zDb ? zDb : "main");
+    if(rc == SQLITE_OK) rc = SQLITE_MISUSE;
+  }
+
+  if(rc == SQLITE_OK && pDb && (rc = sqlite3BtreeCommit(pDb->pBt)) == SQLITE_OK) {
     /* the rekey was successful and commit succeeded*/
     switch(rekey_mode) {
       case REKEY_P2E:
@@ -5101,7 +5127,9 @@ cleanup:
     }
 
     if(rekey_mode != REKEY_NONE) {
-      if(sqlite3BtreeRollback(pDb->pBt, SQLITE_ABORT_ROLLBACK, 0) != SQLITE_OK) {
+      if(!pDb) {
+        sqlcipher_log(SQLCIPHER_LOG_ERROR, SQLCIPHER_LOG_CORE, "%s: unable to rollback transaction on rekey for invalid database handle", __func__);
+      } else if(sqlite3BtreeRollback(pDb->pBt, SQLITE_ABORT_ROLLBACK, 0) != SQLITE_OK) {
         sqlcipher_log(SQLCIPHER_LOG_ERROR, SQLCIPHER_LOG_CORE, "%s: failed to rollback transaction on rekey %d", __func__, rc);
       }
     }

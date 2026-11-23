@@ -506,6 +506,32 @@ do_test rekey-plaintext-to-encrypted-sqlcipher-default-page-size {
 db close
 file delete -force test.db
 
+# the vacuum inside a plaintext-to-encrypted rekey attaches a temporary
+# database, which can invalidate Db pointers when there are other attached databases
+# verify a rekey succeeds and the data is intact
+do_test rekey-plaintext-to-encrypted-attached-databases {
+  sqlite_orig db test.db
+
+  execsql "
+    ATTACH 'test1.db' AS one;
+    ATTACH 'test2.db' AS two;
+    CREATE TABLE t1(a);
+    INSERT INTO t1 VALUES(1);
+    PRAGMA rekey = $hexkey;
+  "
+  db close
+
+  sqlite_orig db test.db
+  execsql "
+    PRAGMA key = $hexkey;
+    SELECT count(*) FROM t1;
+  "
+} {ok 1}
+db close
+file delete -force test.db
+file delete -force test1.db
+file delete -force test2.db
+
 # test rekey encryption/decryption works with all legacy and current
 # cipher compatibility levels, exercising the different combinations
 # of page size, kdf iterations, algorithms, HMAC and AEAD settings
