@@ -4225,7 +4225,7 @@ static void* sqlcipher_process_page(void *iCtx, void *data, Pgno pgno, int mode,
     if(ctx->pBt->pageSize != ctx->page_sz) {
       sqlcipher_log(SQLCIPHER_LOG_ERROR, SQLCIPHER_LOG_CORE, "%s: error page size mismatch btree = %d, ctx = %d", __func__, ctx->pBt->pageSize, ctx->page_sz);
       sqlcipher_ctx_set_error(NULL, NULL, ctx, SQLITE_IOERR);
-      if(mode == SQLCIPHER_READ_OP) {
+      if(mode == SQLCIPHER_READ_OP || mode == SQLCIPHER_RECOVERY_OP) {
         sqlcipher_memset(pData, 0, ctx->pBt->pageSize);
         out = pData;
       }
