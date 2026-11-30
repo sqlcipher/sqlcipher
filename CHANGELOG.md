@@ -60,7 +60,7 @@ production releases.
 Library integrators that manage `SONAME` are advised to update the version at build time
 using `-soname` or `./configure --soname` for this release.
 
-## [4.21.0] - (November 2026 - [4.21.0 changes])
+## [4.21.0] - (December 2026 - [4.21.0 changes])
 - Fix a rare cache corruption where the rollback of a schema modification could cause
   the statements to fail with `SQLITE_CORRUPT` while the underlying database is intact
 - Allow initialization using the `SQLITE_EXTRA_INIT_MUTEXED` macro to avoid a race
