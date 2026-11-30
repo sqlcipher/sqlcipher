@@ -1,6 +1,22 @@
 # SQLCipher Change Log
 Notable changes to this project are documented in this file.
 
+## [5.0.0-rc] - (Dec 2026 - [5.0.0-rc changes])
+***WARNING***: This release candidate includes major functional, API, and  behavioral changes that are NOT COMPATIBLE
+with SQLCipher 4 and earlier by default. Migration and backwards-compatibility options are available
+but require application code changes. This should only be used for beta testing at this time, not in
+production releases.
+
+- Refuse keying operations in an active transaction and place the database into a permanent error state
+- Normalize errors returned by `sqlcipher_process_page` to satisfy pager requirements
+- Adjust error for first page decrypt failure when the key has already been used to report
+  `SQLITE_CORRUPT` instead of `SQLITE_NOTADB`
+- Fix plaintext-to-encrypted rekey so it works when other databases are attached
+
+**IMPORTANT NOTE**: This release contains API, ABI, and library behavioral changes.
+Library integrators that manage `SONAME` are advised to update the version at build time
+using `-soname` or `./configure --soname` for this release.
+
 ## [5.0.0-beta.1] - (Oct 2026 - [5.0.0-beta.1 changes])
 
 ***WARNING***: This beta includes major functional, API, and  behavioral changes that are NOT COMPATIBLE
@@ -445,6 +461,8 @@ using `-soname` or `./configure --soname` for this release.
 ### Security
 - Change KDF iteration length from 4,000 to 64,000
 
+[5.0.0-rc]: https://github.com/sqlcipher/sqlcipher/tree/v5.0.0-rc
+[5.0.0-rc changes]: https://github.com/sqlcipher/sqlcipher/compare/v5.0.0-beta.1...v5.0.0-rc
 [5.0.0-beta.1]: https://github.com/sqlcipher/sqlcipher/tree/v5.0.0-beta.1
 [5.0.0-beta.1 changes]: https://github.com/sqlcipher/sqlcipher/compare/v5.0.0-beta...v5.0.0-beta.1
 [5.0.0-beta]: https://github.com/sqlcipher/sqlcipher/tree/v5.0.0-beta
