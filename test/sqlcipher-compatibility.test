@@ -560,9 +560,10 @@ file delete -force test.db
 file delete -force test2.db
 
 
-# open the database then insert a bunch of data.
-# then delete it and run a manual vacuum
-# verify that the file has become smaller
+# open the database then insert a bunch of data
+# so that the database spans a large number
+# of pages. then delete some data and run a manual
+# vacuum. verify that the file has become smaller
 # but can still be opened with the proper
 # key. also test vacuum into functionality introduced
 # in sqlite 3.27.1
@@ -573,7 +574,7 @@ do_test vacuum {
   execsql "
     PRAGMA key = $hexkey;
     CREATE table t1(a,b);
-    WITH RECURSIVE counter(x) AS (VALUES (1) UNION SELECT x+1 FROM counter WHERE x < 10000)
+    WITH RECURSIVE counter(x) AS (VALUES (1) UNION SELECT x+1 FROM counter WHERE x < 100000)
       INSERT INTO t1(a,b) SELECT x, random() % 50000 FROM counter;
   "
 
@@ -581,14 +582,17 @@ do_test vacuum {
     SELECT count(*) FROM t1;
   }]
 
+  # verify that the database contains many pages
+  lappend rc [expr {[execsql {PRAGMA page_count;}] > 100}]
+
   # grab current size of file
   set sz [file size test.db]
 
   execsql {
-    DELETE FROM t1 WHERE rowid > 5000;
+    DELETE FROM t1 WHERE rowid > 50000;
     VACUUM into 'test-vacuum.db';
     VACUUM;
-  } 
+  }
   db close
 
   # grab separate vacuum file size
@@ -615,7 +619,7 @@ do_test vacuum {
     SELECT count(*) FROM t1;
   "]
 
-} {10000 true true {ok 5000} {ok 5000}}
+} {100000 1 true true {ok 50000} {ok 50000}}
 db close
 file delete -force test.db
 file delete -force test-vacuum.db
@@ -690,8 +694,9 @@ file delete -force sqlcipher-1.1.8-testkey.db
 
 
 # create a new database, insert some data
-# and delete some data with 
-# auto_vacuum on
+# auto_vacuum on. verify that the file
+# on disk actually shrinks after the
+# a delete is committed
 do_test auto-vacuum-full {
   sqlite_orig db test.db
 
@@ -699,21 +704,22 @@ do_test auto-vacuum-full {
     PRAGMA key = $hexkey;
     PRAGMA auto_vacuum = FULL;
     CREATE TABLE t1(a,b);
-    BEGIN;
     WITH RECURSIVE counter(x) AS (VALUES (1) UNION SELECT x+1 FROM counter WHERE x < 10000)
       INSERT INTO t1(a,b) SELECT random() % 32767, random() % 32767 FROM counter;
   "
 
-  set r [expr {int(rand()*32767)}]
-  execsql "DELETE FROM t1 WHERE a < $r;"
+  set sz [file size test.db]
+  execsql {DELETE FROM t1 WHERE rowid > 5000;}
 
-  execsql {
-    COMMIT;
+  set rc [execsql {
     PRAGMA integrity_check;
     PRAGMA freelist_count;
     SELECT (count(*) > 0) FROM t1;
-  }
-} {ok 0 1}
+  }]
+
+  # auto_vacuum truncates freed pages so file should shrink
+  lappend rc [expr {[file size test.db] < $sz}]
+} {ok 0 1 1}
 db close
 file delete -force test.db
 
@@ -731,30 +737,33 @@ do_test auto-vacuum-incremental {
       INSERT INTO t1(a,b) SELECT random() % 32767, random() % 32767 FROM counter;
   "
 
-  set r [expr {int(rand()*32767)}]
-  execsql "DELETE FROM t1 WHERE a < $r;"
+  set sz [file size test.db]
+  execsql {DELETE FROM t1 WHERE rowid > 5000;}
 
-  execsql {
+  set rc [execsql {
     PRAGMA incremental_vacuum;
     PRAGMA freelist_count; 
     PRAGMA integrity_check;
     SELECT (count(*) > 0) FROM t1;
-  }
-} {0 ok 1}
+  }]
+
+  lappend rc [expr {[file size test.db] < $sz}]
+} {0 ok 1 1}
 db close
 file delete -force test.db
 
 
-# create a database with many hundred tables such that the schema
+# create a database with many hundred tables so that the schema
 # will overflow the first several pages of the database. verify the schema
 # is intact on open.
 do_test multipage-schema {
   sqlite_orig db test.db
+  set rc {}
   execsql "
     PRAGMA key = $hexkey;
     BEGIN EXCLUSIVE;
   " db
-  
+
   for {set i 1} {$i<=300} {incr i} {
     execsql "CREATE TABLE tab$i (a TEXT, b TEXT, c TEXT, d TEXT, e TEXT, f TEXT, g TEXT, h TEXT, i TEXT, j TEXT, k, TEXT, l, m TEXT, n TEXT, o TEXT, p TEXT);" db
   }
@@ -763,19 +772,24 @@ do_test multipage-schema {
     COMMIT;
   } db
 
+  # verify that the schema actually spans multiple pages 
+  set psz [execsql {PRAGMA page_size;} db]
+  lappend rc [expr {[execsql {SELECT sum(length(sql)) FROM sqlite_schema;} db] > $psz}]
+  lappend rc [expr {[execsql {PRAGMA page_count;} db] > 100}]
+
   db close
   sqlite_orig db test.db
 
-  execsql "
+  lappend rc [execsql "
     PRAGMA key = $hexkey;
     SELECT count(*) FROM sqlite_schema where type = 'table';
-  " db
+  " db]
 
-} {ok 300}
+} {1 1 {ok 300}}
 db close
 file delete -force test.db
 
-# create a database with many hundred tables such that the schema
+# create a database with many hundred tables so that the schema
 # will overflow the first several pages of the database. this time, enable
 # autovacuum on the database, which will cause sqlite to do some "short reads"
 # after the end of the main database file. verify that there are no HMAC errors
@@ -784,13 +798,14 @@ file delete -force test.db
 foreach version {1 2 3 4 5} {
   do_test multipage-schema-autovacuum-shortread-$version {
     sqlite_orig db test.db
+    set rc {}
     execsql "
       PRAGMA key = $hexkey;
       PRAGMA cipher_compatibility = $version;
       PRAGMA auto_vacuum = FULL;
       BEGIN EXCLUSIVE;
     " db
-    
+
     for {set i 1} {$i<=300} {incr i} {
       execsql "CREATE TABLE tab$i (a TEXT, b TEXT, c TEXT, d TEXT, e TEXT, f TEXT, g TEXT, h TEXT, i TEXT, j TEXT, k, TEXT, l, m TEXT, n TEXT, o TEXT, p TEXT);" db
     }
@@ -799,16 +814,21 @@ foreach version {1 2 3 4 5} {
       COMMIT;
     } db
 
+    # verify that the schema actually spans multiple pages 
+    set psz [execsql {PRAGMA page_size;} db]
+    lappend rc [expr {[execsql {SELECT sum(length(sql)) FROM sqlite_schema;} db] > $psz}]
+    lappend rc [expr {[execsql {PRAGMA page_count;} db] > 100}]
+
     db close
     sqlite_orig db test.db
 
-    execsql "
+    lappend rc [execsql "
       PRAGMA key = $hexkey;
       PRAGMA cipher_compatibility = $version;
       SELECT count(*) FROM sqlite_schema where type = 'table';
-    " db
+    " db]
 
-  } {ok 300}
+  } {1 1 {ok 300}}
   db close
   file delete -force test.db
 }
@@ -818,6 +838,7 @@ foreach version {1 2 3 4 5} {
 foreach version {1 2 3 4 5} {
   do_test multipage-schema-autovacuum-shortread-wal-$version {
     sqlite_orig db test.db
+    set rc {}
     execsql "
       PRAGMA key = $hexkey;
       PRAGMA cipher_compatibility = $version;
@@ -825,7 +846,7 @@ foreach version {1 2 3 4 5} {
       PRAGMA journal_mode = WAL;
       BEGIN EXCLUSIVE;
     " db
-    
+
     for {set i 1} {$i<=300} {incr i} {
       execsql "CREATE TABLE tab$i (a TEXT, b TEXT, c TEXT, d TEXT, e TEXT, f TEXT, g TEXT, h TEXT, i TEXT, j TEXT, k, TEXT, l, m TEXT, n TEXT, o TEXT, p TEXT);" db
     }
@@ -834,15 +855,22 @@ foreach version {1 2 3 4 5} {
       COMMIT;
     } db
 
+    # verify that the schema actually
+    # spans multiple pages and that
+    # the file is large
+    set psz [execsql {PRAGMA page_size;} db]
+    lappend rc [expr {[execsql {SELECT sum(length(sql)) FROM sqlite_schema;} db] > $psz}]
+    lappend rc [expr {[execsql {PRAGMA page_count;} db] > 100}]
+
     db close
     sqlite_orig db test.db
 
-    execsql "
+    lappend rc [execsql "
       PRAGMA key = $hexkey;
       PRAGMA cipher_compatibility = $version;
       SELECT count(*) FROM sqlite_schema where type = 'table';
-    " db
-  } {ok 300}
+    " db]
+  } {1 1 {ok 300}}
   db close
   file delete -force test.db
 }
