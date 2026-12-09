@@ -22,6 +22,10 @@
 .mode tty
 .check ''
 
+.if NOT capable('vtab')
+.exit
+.endif
+
 .testcase 100
 CREATE TABLE t1(a,b,c);
 .import -csv <<END t1
@@ -150,6 +154,7 @@ Added 2 rows with 0 errors using 3 lines of input
 END
 
 .testcase 160
+.mode -reset box
 DROP TABLE t1;
 .import -csv -schema TEMP <<END t2
 "x"

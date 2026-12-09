@@ -211,12 +211,7 @@ b.cp = $(call b.mkdir@); \
 # D.common = flags to use for all $(bin.c-pp) invocations. These must
 # be passed before any input file names because c-pp's args are
 # processed in their given order.
-#
-# Maintenance reminder: we cannot include -@policy=error here because
-# of the @sqlite3.wasm@ placeholders in JS files, which trigger an
-# error before we get to handle that filename juggling. Most JS files
-# defensively set a file-local @policy.
-D.common =
+D.common = -@policy=error
 
 #
 # $(call b.c-pp.shcmd,LOGTAG,src,dest,-Dx=y...)
@@ -541,8 +536,13 @@ endif
 # WASM file is in use.
 #
 # If $(WASM_CUSTOM_INSTANTIATE) is 1 then mkwasmbuilds will add
-# -Dcustom-Module.instantiateWasm to some of the builds. This is
-# experimental but works on all browsers tested by its developer.
+# -Dcustom-Module.instantiateWasm to some of the builds. This problem
+# this solves is that various JS builds usually result in different JS
+# but identical binary WASM files. A custom loader allows us to define
+# the WASM filename used by the JS, enabling us to consolidate
+# identical binaries by redirecting the JS to use a single
+# copy. Without this we would need to distribute all JS/WASM files in
+# pairs, and most of the WASM files in that set would be identical.
 #
 # Changing this may require a clean rebuild. It also might not work.
 #
@@ -600,7 +600,7 @@ $(bin.c-pp): libcmpp.c $(sqlite3.c) $(MAKEFILE)
 		-DSQLITE_OMIT_SHARED_CACHE -DSQLITE_OMIT_WAL -DSQLITE_THREADSAFE=0 \
 		-DSQLITE_TEMP_STORE=3 \
 		'-DCMPP_DEFAULT_DELIM="//#"' -DCMPP_MAIN -DCMPP_OMIT_D_MODULE \
-		-DCMPP_OMIT_D_PIPE
+		-DCMPP_OMIT_D_PIPE -lm
 DISTCLEAN_FILES += $(bin.c-pp)
 
 ifeq (0,$(MAKING_CLEAN))
@@ -757,7 +757,9 @@ emcc.jsflags = -fPIC
 #emcc.jsflags += -Wno-gcc-install-dir-libstdcxx
 #emcc is not passing ^^^ this on to clang
 emcc.jsflags += --no-entry
-emcc.jsflags += -sWASM_BIGINT=$(emcc.WASM_BIGINT)
+# emcc 6.0.12+ emits ugly warnings if we turn on BIGINT,
+# despite the value being the same one it will use by
+# default: emcc.jsflags += -sWASM_BIGINT=$(emcc.WASM_BIGINT)
 emcc.jsflags += -sMODULARIZE
 emcc.jsflags += -sDYNAMIC_EXECUTION=0
 emcc.jsflags += -sNO_POLYFILL
@@ -885,11 +887,11 @@ emcc.jsflags += -sLLD_REPORT_UNDEFINED
 #
 
 #
-# b.call.patch-export-default is used by mkwasmbuilds.c and the
-# wasmfs build. $1 is 1 if the build mode needs this workaround
-# (modes: esm, bundler-friendly, node) and 0 if not (vanilla). $2 must
-# be 0 for all builds except sqlite3-wasmfs.mjs, in which case it must
-# be 1. $(3) is an optional log prefix, defaulting to $(logtag.@)
+# b.call.patch-export-default is used by mkwasmbuilds.c. $1 is 1 if
+# the build mode needs this workaround (modes: esm, bundler-friendly,
+# node) and 0 if not (vanilla). $2 must be 0 for all builds except
+# sqlite3-wasmfs.mjs, in which case it must be 1. $(3) is an optional
+# log prefix, defaulting to $(logtag.@)
 #
 # Reminder for ESM builds: even if we use -sEXPORT_ES6=0, emcc _still_
 # adds:
@@ -954,7 +956,7 @@ sqlite3-api-build-version.js = $(dir.tmp)/sqlite3-api-build-version.js
 $(sqlite3-api-build-version.js): $(bin.version-info) $(MAKEFILE)
 	@echo '$(logtag.@) $(emo.disk)'; { \
 		$(call b.mkdir@); \
-		echo 'globalThis.sqlite3ApiBootstrap.initializers.push(function(sqlite3){'; \
+		echo 'sqlite3ApiBootstrap.initializers.push(function(sqlite3){'; \
 		echo -n '  sqlite3.version = '; \
 		$(bin.version-info) --json; \
 		echo ';'; \
@@ -962,15 +964,13 @@ $(sqlite3-api-build-version.js): $(bin.version-info) $(MAKEFILE)
 	} > $@
 
 #
-# Inputs/outputs for the sqlite3-api.js family.
-#
-# sqlite3-api.jses = the list of JS files which make up
+# $(sqlite3-api.jses) = the list of JS files which make up
 # sqlite3-api.js, in the order they need to be assembled.
 sqlite3-api.jses = $(sqlite3-license-version.js)
-sqlite3-api.jses += $(dir.api)/sqlite3-api-prologue.js
+sqlite3-api.jses += $(dir.api)/sqlite3-api-prologue.c-pp.js
 sqlite3-api.jses += $(sqlite3-api-build-version.js)
-sqlite3-api.jses += $(dir.common)/whwasmutil.js
-sqlite3-api.jses += $(dir.jacc)/jaccwabyt.js
+sqlite3-api.jses += $(dir.common)/whwasmutil.c-pp.js
+sqlite3-api.jses += $(dir.jacc)/jaccwabyt.c-pp.js
 sqlite3-api.jses += $(dir.api)/sqlite3-api-glue.c-pp.js
 sqlite3-api.jses += $(dir.api)/sqlite3-api-oo1.c-pp.js
 sqlite3-api.jses += $(dir.api)/sqlite3-api-worker1.c-pp.js
@@ -1084,7 +1084,6 @@ $(EXPORTED_FUNCTIONS.fiddle): $(EXPORTED_FUNCTIONS.api.in) \
 
 emcc.flags.fiddle = \
   $(emcc.cflags) $(emcc_opt_full) \
-  $(emcc.MEMORY64) \
   --minify 0 \
   -sALLOW_TABLE_GROWTH \
   -sALLOW_MEMORY_GROWTH \
@@ -1095,7 +1094,6 @@ emcc.flags.fiddle = \
   -sENVIRONMENT=web,worker \
   -sMODULARIZE \
   -sDYNAMIC_EXECUTION=0 \
-  -sWASM_BIGINT=$(emcc.WASM_BIGINT) \
   -sEXPORT_NAME=$(sqlite3.js.init-func) \
   -Wno-limited-postlink-optimizations \
   $(emcc.exportedRuntimeMethods),FS \
@@ -1221,7 +1219,6 @@ $(eval $(call gen-worker1,-bundler-friendly.mjs,$(c-pp.D.bundler)))
 
 #
 # sqlite3-worker1-promiser*.*
-# TODO: 64-bit
 #
 define gen-promiser
 # $1 = X.ext part of sqlite3-worker1-promiserX.ext
@@ -1312,7 +1309,6 @@ emcc.speedtest1.common += -sALLOW_TABLE_GROWTH
 emcc.speedtest1.common += -sDYNAMIC_EXECUTION=0
 emcc.speedtest1.common += --minify 0
 emcc.speedtest1.common += -sEXPORT_NAME=$(sqlite3.js.init-func)
-emcc.speedtest1.common += -sWASM_BIGINT=$(emcc.WASM_BIGINT)
 speedtest1.exit-runtime0 = -sEXIT_RUNTIME=0
 speedtest1.exit-runtime1 = -sEXIT_RUNTIME=1
 # Re -sEXIT_RUNTIME=1 vs 0: if it's 1 and speedtest1 crashes, we get
@@ -1466,9 +1462,9 @@ all: tester1
 #
 # jquery.terminal support for fiddle:
 #
-# If a clone of https://github.com/jcubic/jquery.terminal
-# is found in $(JQTERM), defaulting to $(HOME)/src/jquery.terminal
-# then add jquery.terminal support to fiddle.
+# If a clone of https://github.com/jcubic/jquery.terminal is found in
+# dir $(JQTERM), defaulting to $(HOME)/src/jquery.terminal then add
+# jquery.terminal support to fiddle.
 #
 # To build that package, from its checkout dir:
 #
@@ -1613,8 +1609,9 @@ endif
 ########################################################################
 
 # Run local web server for the test/demo pages.
+httpd.port ?= 8321
 httpd:
-	althttpd -max-age 1 -enable-sab 1 -page index.html
+	althttpd -port $(httpd.port) -max-age 1 -enable-sab 1 -page index.html
 
 ########################################################################
 # fiddle_remote is the remote destination for the fiddle app. It must

@@ -721,11 +721,12 @@ static int csvtabOpen(sqlite3_vtab *p, sqlite3_vtab_cursor **ppCursor){
   memset(pCur, 0, nByte);
   pCur->azVal = (char**)&pCur[1];
   pCur->aLen = (i64*)&pCur->azVal[pTab->nCol];
-  *ppCursor = &pCur->base;
   if( csv_reader_open(&pCur->rdr, pTab->zFilename, pTab->zData) ){
     csv_xfer_error(pTab, &pCur->rdr);
+    sqlite3_free(pCur);
     return SQLITE_ERROR;
   }
+  *ppCursor = &pCur->base;
   return SQLITE_OK;
 }
 
@@ -765,7 +766,7 @@ static int csvtabNext(sqlite3_vtab_cursor *cur){
     pCur->iRowid++;
     while( i<pTab->nCol ){
       sqlite3_free(pCur->azVal[i]);
-      pCur->azVal[i] = 0;
+      pCur->azVal[i] = sqlite3_mprintf("");
       pCur->aLen[i] = 0;
       i++;
     }

@@ -218,6 +218,7 @@ proc sqlite-configure {buildMode configScript} {
         fts5                 => {Enable the FTS5 extension}
         update-limit         => {Enable the UPDATE/DELETE LIMIT clause}
         geopoly              => {Enable the GEOPOLY extension}
+        rbu                  => {Enable the RBU extension}
         rtree                => {Enable the RTREE extension}
         session              => {Enable the SESSION extension}
         dbpage               => {Enable the sqlite3_dbpage extension}
@@ -622,7 +623,7 @@ proc sqlite-affirm-have-math {featureName} {
     set lfl [get-define lib_log ""]
     undefine lib_log
     if {"" ne $lfl} {
-      user-notice "Forcing requirement of $lfl for $featureName"
+      msg-result "Forcing requirement of $lfl for $featureName"
     }
     define LDFLAGS_MATH $lfl
   }
@@ -799,6 +800,7 @@ proc sqlite-handle-common-feature-flags {} {
     fts5         -DSQLITE_ENABLE_FTS5    {sqlite-affirm-have-math fts5}
     geopoly      -DSQLITE_ENABLE_GEOPOLY {proj-opt-set rtree}
     rtree        -DSQLITE_ENABLE_RTREE   {}
+    rbu          -DSQLITE_ENABLE_RBU     {}
     session      {-DSQLITE_ENABLE_SESSION -DSQLITE_ENABLE_PREUPDATE_HOOK} {}
     update-limit -DSQLITE_ENABLE_UPDATE_DELETE_LIMIT {}
     memsys5      -DSQLITE_ENABLE_MEMSYS5 {}
@@ -881,7 +883,9 @@ proc sqlite-handle-debug {} {
   msg-checking "SQLITE_DEBUG build? "
   proj-if-opt-truthy debug {
     define TARGET_DEBUG {-g -DSQLITE_DEBUG=1 -O0 -Wall}
-    sqlite-add-feature-flag -DSQLITE_ENABLE_SELECTTRACE -DSQLITE_ENABLE_WHERETRACE
+    sqlite-add-feature-flag -DSQLITE_ENABLE_SELECTTRACE \
+                            -DSQLITE_ENABLE_WHERETRACE \
+                            -DSQLITE_ENABLE_BYTECODE_VTAB
     proj-opt-set memsys5
     msg-result yes
   } {
@@ -1211,7 +1215,7 @@ proc sqlite-check-line-editing {} {
     sqlite-add-shell-opt -DHAVE_LINENOISE=$lnVal
     if {$::sqliteConfig(use-jim-for-codegen) && 2 == $lnVal} {
       define-append CFLAGS_JIMSH -DUSE_LINENOISE [get-define CFLAGS_READLINE]
-      user-notice "Adding linenoise support to jimsh."
+      msg-result "Adding linenoise support to jimsh."
     } else {
       msg-result "Using linenoise at [file-normalize $dirLn]"
     }
