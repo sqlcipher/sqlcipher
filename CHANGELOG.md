@@ -1,6 +1,8 @@
 # SQLCipher Change Log
 Notable changes to this project are documented in this file.
 
+## [4.22.0] - (December 2026 - [4.22.0 changes])
+
 ## [4.21.0] - (December 2026 - [4.21.0 changes])
 - Fix a rare cache corruption where the rollback of a schema modification could cause
   the statements to fail with `SQLITE_CORRUPT` while the underlying database is intact
@@ -386,6 +388,8 @@ Notable changes to this project are documented in this file.
 ### Security
 - Change KDF iteration length from 4,000 to 64,000
 
+[4.22.0]: https://github.com/sqlcipher/sqlcipher/tree/v4.22.0
+[4.22.0 changes]: https://github.com/sqlcipher/sqlcipher/compare/v4.21.0...v4.22.0
 [4.21.0]: https://github.com/sqlcipher/sqlcipher/tree/v4.21.0
 [4.21.0 changes]: https://github.com/sqlcipher/sqlcipher/compare/v4.20.0...v4.21.0
 [4.20.0]: https://github.com/sqlcipher/sqlcipher/tree/v4.20.0

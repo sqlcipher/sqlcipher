@@ -104,7 +104,7 @@ void sqlite3pager_reset(Pager *pPager);
 #define CIPHER_STR(s) #s
 
 #ifndef CIPHER_VERSION_NUMBER
-#define CIPHER_VERSION_NUMBER 4.21.0
+#define CIPHER_VERSION_NUMBER 4.22.0
 #endif
 
 #ifndef CIPHER_VERSION_BUILD
