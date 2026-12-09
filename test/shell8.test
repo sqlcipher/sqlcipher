@@ -194,6 +194,17 @@ do_test 2.1.1 {
   regsub -all {ar4} [dir_content ar4] ar2
 } {ar2/file1 ar2/file2 ar2/junk1}
 
+# https://sqlite.org/bugs/info/23d77b5d47908a41
+# A dry-run list of a name that is not in the archive should report the
+# error but should not print "(null)".
+#
+do_test 2.2.1 {
+  catchcmd shell8.db {.ar -tn nosuch}
+} {1 {not found in archive: nosuch}}
+do_test 2.2.2 {
+  catchcmd shell8.db {.ar -tvn nosuch}
+} {1 {not found in archive: nosuch}}
+
 # Test symbolic links.
 #
 if {$tcl_platform(os) ne "Windows NT"} {
@@ -258,5 +269,51 @@ if {$tcl_platform(os) ne "Windows NT"} {
   forcedelete ar3
 
 }
+
+# https://sqlite.org/bugs/info/b122d65577
+# The -A command-line option should return a non-zero exit code when
+# the archive command fails.  Merge stderr into stdout so that only
+# the exit status, and not error output, makes [exec] fail.
+#
+proc ar_exit_code {args} {
+  global CLI
+  if {[catch {exec {*}$CLI {*}$args << "" 2>@1} msg opts]} {
+    return [lindex [dict get $opts -errorcode] 2]
+  }
+  return 0
+}
+forcedelete shell8.db nosuch.db
+populate_dir ar5 {
+  file1 "abcd"
+}
+do_test 4.1 { ar_exit_code -A --bad-option } 1
+do_test 4.2 { ar_exit_code -A -f nosuch.db -t } 14
+do_test 4.3 { ar_exit_code -A --help } 0
+do_test 4.4 { ar_exit_code -A -cf shell8.db ar5 } 0
+do_test 4.5 { ar_exit_code -A -tf shell8.db } 0
+do_test 4.6 { ar_exit_code -A -xf shell8.db nosuch } 1
+forcedelete ar5
+
+# https://sqlite.org/bugs/info/ae6d08be58
+# The --remove command should work on a ZIP archive, whether it is
+# named by --file or opened as the main database.
+#
+forcedelete shell8.zip
+populate_dir ar6 {
+  file1 "abcd"
+  file2 "efgh"
+  file3 "ijkl"
+}
+do_test 5.1 {
+  catchcmd :memory: {.ar -C ar6 -c -f shell8.zip file1 file2 file3}
+  catchcmd :memory: {.ar -r -f shell8.zip file1}
+} {0 {}}
+do_test 5.2 {
+  catchcmd shell8.zip {.ar -r file2}
+} {0 {}}
+do_test 5.3 {
+  catchcmd :memory: {.ar -t -f shell8.zip}
+} {0 file3}
+forcedelete shell8.zip ar6
 
 finish_test
