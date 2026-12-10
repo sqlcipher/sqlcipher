@@ -1067,6 +1067,37 @@ do_test 2.0-beta-to-2.0-migration {
 db close
 file delete -force test.db
 
+# sqlcipher uses a "fake" user defined function
+# called sqlcipher_migrate which is defined internally only
+# the pragma calls that function directly via Vdbe in order
+# to avoid recursive schema calls under the parser. verify that
+# the sqlcipher_migrate() function is not directly
+# accessible via SQL
+do_test no-sqlcipher-migrate-function {
+  sqlite_orig db test.db
+  set rc {}
+
+  catchsql {
+    PRAGMA key = 'testkey';
+    SELECT sqlcipher_migrate(); 
+  }
+} {1 {no such function: sqlcipher_migrate}}
+db close
+file delete -force test.db 
+
+# don't migrate attached databases
+do_test no-migrate-attached {
+  sqlite_orig db test.db
+  set rc {}
+
+  catchsql {
+    ATTACH DATABASE 'test.db' AS test KEY 'test';
+    PRAGMA test.cipher_migrate;
+  }
+} {0 21}
+db close
+file delete -force test.db 
+
 do_test migrate-1.1.8-database-to-current-format {
   file copy -force $sampleDir/sqlcipher-1.1.8-testkey.db test.db
   sqlite_orig db test.db

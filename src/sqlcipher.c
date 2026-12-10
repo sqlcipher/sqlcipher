@@ -511,11 +511,28 @@ static void (*const sqlcipher_fini_func)(void) __attribute__((used, section(".fi
 #endif
 
 static void sqlcipher_exportFunc(sqlite3_context*, int, sqlite3_value**);
+static void sqlcipher_migrateFunc(sqlite3_context*, int, sqlite3_value**);
+
+
+/* see sqliteInt.h */
+static struct FuncDef sqlcipher_migrateFuncDef = {
+  /* i16 nArg; */ 0,
+  /* u32 funcFlags */ 0,
+  /* void *pUserData; */ 0,
+  /* FuncDef *pNext; */ 0,
+  /* void (*xSFunc)(sqlite3_context*,int,sqlite3_value**); */ sqlcipher_migrateFunc,
+  /* void (*xFinalize)(sqlite3_context*); */ 0,
+  /* void (*xValue)(sqlite3_context*); */ 0,
+  /* void (*xInverse)(sqlite3_context*,int,sqlite3_value**); */ 0,
+  /* const char *zName; */ "sqlcipher_migrate",
+  /* union { FuncDef *pHash; FuncDestructor *pDestructor; } u */ {0}
+};
 
 static int sqlcipher_export_init(sqlite3* db, char** errmsg, const struct sqlite3_api_routines* api) { 
   sqlite3_create_function_v2(db, "sqlcipher_export", -1, SQLITE_UTF8, 0, sqlcipher_exportFunc, 0, 0, 0);
   return SQLITE_OK;
 }
+
 
 #if defined (SQLCIPHER_CRYPTO_CC)
 #define SQLCIPHER_PROVIDER_SETUP sqlcipher_cc_setup 
@@ -2549,6 +2566,30 @@ cleanup:
   return rc;
 }
 
+static void sqlcipher_migrateFunc(sqlite3_context *context, int argc, sqlite3_value **argv) {
+  int rc;
+  char *out = NULL;
+  sqlite3 *db = sqlite3_context_db_handle(context);
+  Pager *pPager = sqlite3BtreePager(db->aDb[0].pBt);
+  codec_ctx *ctx = (codec_ctx*) sqlcipherPagerGetCodec(pPager);
+  if(!ctx) {
+    rc = SQLITE_MISUSE;
+    sqlcipher_log(SQLCIPHER_LOG_ERROR, SQLCIPHER_LOG_CORE, "%s: attempt to migrate an unkeyed database: %d", __func__, rc);
+  } else {
+    rc = sqlcipher_codec_ctx_migrate(ctx);
+    if(rc != SQLITE_OK) { 
+      sqlcipher_log(SQLCIPHER_LOG_ERROR, SQLCIPHER_LOG_CORE, "%s: error occurred during cipher_migrate: %d", __func__, rc);
+    }
+  }
+  if((out = sqlite3_mprintf("%d", rc))) { 
+    /* for legacy compatibiltiy return the result as a string */
+    sqlite3_result_text(context, out, -1, SQLITE_TRANSIENT);
+    sqlite3_free(out);
+  } else {
+    sqlite3_result_int(context, rc); /* alloc failed, return integer */
+  } 
+}
+
 static int sqlcipher_codec_add_random(codec_ctx *ctx, const char *zRight, int random_sz){
   const char *suffix = &zRight[random_sz-1];
   int n = random_sz - 3; /* adjust for leading x' and tailing ' */
@@ -3040,13 +3081,22 @@ int sqlcipher_codec_pragma(sqlite3* db, int iDb, Parse *pParse, const char *zLef
     }
   } else
   if( sqlite3_stricmp(zLeft, "cipher_migrate")==0 && !zRight ){
-    if(ctx){
-      int status = sqlcipher_codec_ctx_migrate(ctx); 
-      char *migrate_status = sqlite3_mprintf("%d", status);
-      sqlcipher_vdbe_return_string(pParse, "cipher_migrate", migrate_status, P4_DYNAMIC);
-      if(status != SQLITE_OK) {
-        sqlcipher_log(SQLCIPHER_LOG_ERROR, SQLCIPHER_LOG_CORE, "sqlcipher_codec_pragma: error occurred during cipher_migrate: %d", status);
-      }
+    /* Upstream SQLite commit 607dffbefa (https://sqlite.org/src/info/607dffbefa7a80e4)
+     * introduced a breaking change that disallows DDL statements while a prepare is in
+     * process. This basically blocks DDL statements under an active parser. This prevented
+     * PRAGMA cipher_migrate from executing sqlcipher_export() which does these DDL ops.
+     * As an alternative we now use a stubbed out sqlcipher_migrate user function, and
+     * then invoke that using the Vdbe API. This is effectively the same way vacuum works,
+     * by bypassing the parser */
+    Vdbe *v = sqlite3GetVdbe(pParse);
+    if(iDb != 0) {
+      sqlcipher_log(SQLCIPHER_LOG_ERROR, SQLCIPHER_LOG_CORE, "%s: error attempt to migrate non-main database", __func__);
+      sqlcipher_vdbe_return_string(pParse, "cipher_migrate", "21", P4_TRANSIENT);
+    } else if(ctx && v){
+      sqlite3VdbeSetNumCols(v, 1);
+      sqlite3VdbeSetColName(v, 0, COLNAME_NAME, "cipher_migrate", SQLITE_STATIC);
+      sqlite3VdbeAddFunctionCall(pParse, 0, 0, 1, 0, &sqlcipher_migrateFuncDef, 0);
+      sqlite3VdbeAddOp2(v, OP_ResultRow, 1, 1);
     }
   } else
   if( sqlite3_stricmp(zLeft, "cipher_provider")==0 && !zRight ){
