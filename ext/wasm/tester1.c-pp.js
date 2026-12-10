@@ -146,7 +146,7 @@ const reportFinalTestStatus = function(pass){
     let e = document.querySelector('#color-target');
     e.classList.add(pass ? 'tests-pass' : 'tests-fail');
     e = document.querySelector('title');
-    e.innerText = (pass ? 'PASS' : 'FAIL') + ': ' + e.innerText;
+    e.innerText = (pass ? '✅PASS' : '🔥FAIL') + ': ' + e.innerText;
   }else{
     postMessage({type:'test-result', payload:{pass}});
   }
@@ -790,7 +790,9 @@ T.g('C/WASM Utilities')
       T.assert(ip(0))
         .assert(!ip(-1))
         .assert(!ip(1.1))
-        .assert(!ip(0xffffffff))
+        .assert(ip(0xffffffff))
+        /* 4GB is okay, but 4GB+1 is not */
+        .assert(!ip(0x100000000))
         .assert(ip(0x7fffffff))
         .assert(!ip())
         .assert(!ip(null)/*might change: under consideration*/)
@@ -848,8 +850,12 @@ T.g('C/WASM Utilities')
     {
       const scope = w.scopedAllocPush();
       try {
-        let cStr = w.scopedAllocCString("hello");
+        let cStr = w.scopedAllocCString("");
+        T.assert(0===w.cstrlen(cStr))
+          .assert(null===w.cstrlen(3.1));
+        cStr = w.scopedAllocCString("hello");
         const n = w.cstrlen(cStr);
+        T.assert( 5===n );
         const nPtr = w.ptr.coerce(n);
         let cpy = w.scopedAlloc(n+10);
         let rc = w.cstrncpy(cpy, cStr, n+10);
@@ -895,47 +901,51 @@ T.g('C/WASM Utilities')
       const alloc = w.alloc, dealloc = w.dealloc;
       w.alloc = w.dealloc = null;
       T.assert(!w.scopedAlloc.level)
-        .mustThrowMatching(()=>w.scopedAlloc(1), /^No scopedAllocPush/)
+        .mustThrowMatching(()=>w.scopedAlloc(1), /No scopedAllocPush/)
         .mustThrowMatching(()=>w.scopedAllocPush(), /missing alloc/);
       w.alloc = alloc;
       T.mustThrowMatching(()=>w.scopedAllocPush(), /missing alloc/);
       w.dealloc = dealloc;
-      T.mustThrowMatching(()=>w.scopedAllocPop(), /^Invalid state/)
-        .mustThrowMatching(()=>w.scopedAlloc(1), /^No scopedAllocPush/)
+      T.mustThrowMatching(()=>w.scopedAllocPop(), /Invalid state/)
+        .mustThrowMatching(()=>w.scopedAlloc(1), /No scopedAllocPush/)
         .mustThrowMatching(()=>w.scopedAlloc.level=0, /read-only/);
       const asc = w.scopedAllocPush();
-      let asc2;
+      let asc2, reachedEnd = false;
       try {
         const p1 = w.scopedAlloc(16),
               p2 = w.scopedAlloc(16);
         T.assert(1===w.scopedAlloc.level)
           .assert(looksLikePtr(p1))
           .assert(looksLikePtr(p2))
-          .assert(asc[0] === p1)
-          .assert(asc[1]===p2);
+          .assert(asc.ptr[0] === p1/*API internals*/)
+          .assert(asc.ptr[1]===p2/*API internals*/);
         asc2 = w.scopedAllocPush();
         const p3 = w.scopedAlloc(16);
         T.assert(2===w.scopedAlloc.level)
           .assert(looksLikePtr(p3))
-          .assert(2===asc.length)
-          .assert(p3===asc2[0]);
+          .assert(2===asc.ptr.length/*API internals*/)
+          .assert(p3===asc2.ptr[0]/*API internals*/);
 
         const [z1, z2, z3] = w.scopedAllocPtr(3);
         T.assert(typeof w.ptr.null===typeof z1).assert(z2>z1).assert(z3>z2)
           .assert(w.ptr.null===w.peekPtr(z1), 'allocPtr() must zero the targets')
           .assert(w.ptr.null===w.peekPtr(z3));
+        reachedEnd = true;
       }finally{
         // Pop them in "incorrect" order to make sure they behave:
         w.scopedAllocPop(asc);
-        T.assert(0===asc.length);
+        T.assert(!asc.ptr/*API internals*/);
         T.mustThrowMatching(()=>w.scopedAllocPop(asc),
-                            /^Invalid state object/);
+                            /Invalid state object/);
         if(asc2){
-          T.assert(2===asc2.length,'Should be p3 and z1');
+          if( reachedEnd ){
+            T.assert(2===asc2.ptr.length/*API internals*/,
+                     'Should be p3 and z1');
+          }
           w.scopedAllocPop(asc2);
-          T.assert(0===asc2.length);
+          T.assert(!asc2.ptr/*API internals*/);
           T.mustThrowMatching(()=>w.scopedAllocPop(asc2),
-                              /^Invalid state object/);
+                              /Invalid state object/);
         }
       }
       T.assert(0===w.scopedAlloc.level);
@@ -971,12 +981,12 @@ T.g('C/WASM Utilities')
 
 
       { // 'string:static' argAdapter() sanity checks...
-        let argAd = w.xWrap.argAdapter('string:static');
-        let p0 = argAd('foo'), p1 = argAd('bar');
+        const argAd = w.xWrap.argAdapter('string:static');
+        const p0 = argAd('foo'), p1 = argAd('bar');
         T.assert(w.isPtr(p0) && w.isPtr(p1))
           .assert(p0 !== p1)
-          .assert(p0 === argAd('foo'))
-          .assert(p1 === argAd('bar'));
+          .assert(p0 === argAd(['f','o','o'].join('')))
+          .assert(p1 === argAd('bar'.split('').join('')));
       }
 
       // 'string:flexible' argAdapter() sanity checks...
@@ -998,7 +1008,7 @@ T.g('C/WASM Utilities')
           .assert( 3 === fw.length )
           .assert( 6 === fw(1,2,3) );
         T.mustThrowMatching( ()=>w.jsFuncToWasm('x()', function(){}),
-                             'Invalid signature letter: x');
+                             /Invalid signature letter: x/);
       }
 
       // xWrap(Function,...)
@@ -1111,7 +1121,7 @@ T.g('C/WASM Utilities')
       //K.debugFlags(0x03);
       T.mustThrowMatching(()=>K(), /via 'new'/).
         mustThrowMatching(()=>new K('hi'), (err)=>{
-          return /^Invalid pointer/.test(err.message)/*32-bit*/
+          return /Invalid pointer/.test(err.message)/*32-bit*/
             || /.*bigint.*/i.test(err.message)/*64-bit*/;
         });
       const k1 = new K(), k2 = new K();
@@ -1147,7 +1157,7 @@ T.g('C/WASM Utilities')
         T.assert(Array.isArray(k1.ondispose)).
           assert(k1.ondispose[0] === k1.$cstr).
           assert(looksLikePtr(k1.$cstr)).
-          assert('A C-string.' === k1.memberToJsString('cstr'));
+          assert('A C-string.' === k1.memberToJsString('$cstr'));
         k1.$pP = k2;
         T.assert(k1.$pP === k2.pointer);
         k1.$pP = null/*null is special-cased to 0.*/;
@@ -1237,7 +1247,7 @@ T.g('C/WASM Utilities')
         /** The 3rd call to wtsFunc throw from JS, which is called
             from C, which is called from JS. Let's ensure that
             that exception propagates back here... */
-        T.mustThrowMatching(()=>testFunc(wts.pointer),/^Testing/);
+        T.mustThrowMatching(()=>testFunc(wts.pointer),/Testing/);
         W.uninstallFunction(wts.$xFunc);
         wts.$xFunc = 0;
         wts.$ppV = 0;
@@ -1550,10 +1560,21 @@ T.g('sqlite3.oo1')
           T.assert( q.step(), "step()" )
             .assert( !q.step(), "!step()" );
         }finally{
-          if( pStmt ) capi.sqlite3_finalize(pStmt)
-          if( q ) q.finalize();
+          if( pStmt ){
+            capi.sqlite3_finalize(pStmt);
+            T.assert( !q?.pointer, "Expecting !q?.pointer" );
+          }else if( q ){
+            T.assert( q.pointer, "Expecting q.pointer" );
+            //console.warn("sqlite3_finalize(",q,")");
+            capi.sqlite3_finalize(
+              q
+              /* legal with sqlite3_finalize() as of the
+                 [disposal-notification] branch. Will properly
+                 clean up q. */
+            );
+            T.assert(!q.pointer, "Expecting !q.pointer after finalize");
+          }
         }
-
       }finally{
         wasm.pstack.restore(stack);
         if( pDb ){ capi.sqlite3_close_v2(pDb); }
@@ -1604,9 +1625,8 @@ T.g('sqlite3.oo1')
 
 ////////////////////////////////////////////////////////////////////
   .t('DB.Stmt', function(sqlite3){
-    let st = this.db.prepare(
-      new TextEncoder('utf-8').encode("select 3 as a")
-    );
+    this.textEncoder = new TextEncoder('utf-8');
+    let st = this.db.prepare( this.textEncoder.encode("select 3 as a") );
     let rc;
     try {
       T.assert(wasm.isPtr(st.pointer))
@@ -1700,6 +1720,71 @@ T.g('sqlite3.oo1')
         && 0 < err.message.indexOf("Do not call the Stmt constructor directly.")
     });
   })
+
+  ////////////////////////////////////////////////////////////////////////
+  .t('sqlite3_bind_text/blob() with JS values', function(){
+    /* Derived from [bugs:bbb715c3f2a0e989]. */
+    const q = this.db.prepare("select ?1, typeof(?1), octet_length(?1)");
+    const enc = this.textEncoder, denc = new TextDecoder('utf-8');
+    const BindText = capi.sqlite3_bind_text, BindBlob = capi.sqlite3_bind_blob;
+    /* Bind value v of length n to q using binding function f(), step
+       it, fetch it, reset it, and return the fetched row. */
+    const bindAndGet = (f, v, n)=>{
+      const rc = f(q, 1, v, n, capi.SQLITE_WASM_DEALLOC);
+      q.step();
+      const rv = q.get([]);
+      T.assert( 3===rv.length );
+      rv.unshift(rc);
+      q.reset(true);
+      return rv;
+    };
+    /* Pass (v,n) through sqlite3_bind_text() and affirm that
+       expect === column 0 of the result. */
+    const checkText = (v, n, expect)=>{
+      const [rc, val, type, len] = bindAndGet(BindText, v, n);
+      T.assert(0===rc)
+        .assert(expect===val)
+        .assert('text'===type)
+        .assert(enc.encode(expect).byteLength===len);
+    };
+    /* Pass (v,n) through sqlite3_bind_blob() and affirm that
+       the resulting value has a length of expectLen. Returns
+       the resulting Uint8Array.*/
+    const checkBlob = (v, n, expectLen)=>{
+      const [rc, val, type, len] = bindAndGet(BindBlob, v, n);
+      T.assert(0===rc, "bind_blob rc", rc)
+        .assert('blob'===type)
+        .assert(expectLen===len)
+        .assert(val instanceof Uint8Array && expectLen===val.byteLength);
+      return val;
+    };
+    const checkBlobText = (v, n, expectLen, expectText)=>{
+      const rv = checkBlob(v, n, expectLen);
+      T.assert(denc.decode(rv)===expectText, "checkBlobText()", expectText);
+    }
+    try{
+      checkText("SQLite", -1, "SQLite");
+      checkText(["Früh","stück"], -1, "Frühstück");
+      checkText("", -1, "");
+      checkText(enc.encode("SQLite"), -1, "SQLite");
+      const xenc = enc.encode("a string");
+      checkText(new Int8Array(xenc), -1, "a string");
+      checkText(xenc.buffer, -1, "a string");
+      checkBlobText("SQLite", -1, 6, "SQLite");
+      checkBlobText("SQLite", 2, 6, "SQLite");
+      checkBlob("", -1, 0);
+      checkBlobText(["SQL", "i", "te"], -1, 6, "SQLite");
+      T.assert("SQL"===denc.decode(checkBlob(enc.encode("SQLite"), 3, 3)));
+      T.assert(capi.SQLITE_MISUSE===bindAndGet(
+        BindBlob, {}, -1
+      )[0]);
+      T.assert(capi.SQLITE_MISUSE===bindAndGet(
+        BindText, {}, -1
+      )[0]);
+    }finally{
+      q.finalize();
+    }
+  })/*sqlite3_bind_text/blob()*/
 
 ////////////////////////////////////////////////////////////////////////
   .t('sqlite3_js_...()', function(){
@@ -2399,7 +2484,7 @@ T.g('sqlite3.oo1')
                 /* Strange but true. */);
       T.mustThrowMatching(()=>{
         db.exec({sql:'', returnValue: 'nope'});
-      }, /^Invalid returnValue/);
+      }, /Invalid returnValue/);
 
       db.exec("DROP TABLE twin");
     }
@@ -3032,14 +3117,103 @@ T.g('sqlite3.oo1')
   })/*custom collation*/
 
 ////////////////////////////////////////////////////////////////////////
-  .t('Close db', function(){
+  .t({
+    name: 'transaction()/savepoint() rethrow the callback error',
+    test: function(sqlite3){
+      /* Source:
+         https://github.com/rvullriede/sqlite/blob/79f83ad36bda0c23e991375fbc6051dd6fab8281/ext/wasm/tester1.c-pp.js
+
+         via https://sqlite.org/bugs/forumpost/970ffc0748
+      */
+      const db = new sqlite3.oo1.DB(':memory:');
+      const isAutocommit = ()=>0!==capi.sqlite3_get_autocommit(db);
+      const insertTooBig = ()=>{
+        db.exec("insert into t(a) values(randomblob(500000))");
+      };
+      const fail = ()=>{throw new Error("callback failed")};
+      try{
+        db.exec("create table t(a); create table u(a unique); "
+                +"insert into u values(1); pragma max_page_count=3");
+        /* SQLITE_FULL makes SQLite roll back the whole transaction
+           here, so there is nothing left to roll back. */
+        T.mustThrowMatching(()=>db.transaction(insertTooBig), capi.SQLITE_FULL)
+          .assert(isAutocommit())
+          .mustThrowMatching(()=>db.savepoint(insertTooBig), capi.SQLITE_FULL)
+          .assert(isAutocommit())
+          .mustThrowMatching(()=>db.savepoint(()=>db.savepoint(insertTooBig)),
+                             capi.SQLITE_FULL)
+          .assert(isAutocommit())
+          .mustThrowMatching(()=>db.transaction(()=>db.savepoint(insertTooBig)),
+                             capi.SQLITE_FULL)
+          .assert(isAutocommit());
+        /* ON CONFLICT ROLLBACK does the same without any pragma. */
+        const insertDuplicate = ()=>{
+          db.exec("insert or rollback into u values(1)");
+        };
+        T.mustThrowMatching(()=>db.transaction(insertDuplicate),
+                            capi.SQLITE_CONSTRAINT_UNIQUE)
+          .assert(isAutocommit())
+          .mustThrowMatching(()=>db.savepoint(insertDuplicate),
+                             capi.SQLITE_CONSTRAINT_UNIQUE)
+          .assert(isAutocommit());
+        /* A top-level savepoint is rolled back and released. */
+        T.mustThrowMatching(()=>db.savepoint(()=>{
+          db.exec("insert into t(a) values(1)");
+          fail();
+        }), "callback failed")
+          .assert(isAutocommit())
+          .assert(0===db.selectValue("select count(*) from t"));
+        /* A savepoint which is still open is rolled back, leaving the
+           enclosing transaction and its own rows open. */
+        db.transaction(()=>{
+          db.exec("insert into t(a) values(0)");
+          T.mustThrowMatching(()=>db.savepoint(()=>{
+            db.exec("insert into t(a) values(1)");
+            fail();
+          }), "callback failed")
+            .assert(!isAutocommit())
+            .assert(1===db.selectValue("select count(*) from t"));
+        });
+        /* A failing rollback must not replace the callback's error. */
+        db.transaction(()=>{
+          T.mustThrowMatching(()=>db.savepoint(()=>{
+            db.exec("release oo1");
+            fail();
+          }), "callback failed")
+            .assert(!isAutocommit());
+        });
+        T.mustThrowMatching(()=>db.transaction(()=>{
+          db.close();
+          fail();
+        }), "callback failed");
+      }finally{
+        db.close();
+      }
+    }
+  })/*transaction()/savepoint() rethrow the callback error*/
+
+////////////////////////////////////////////////////////////////////////
+  .t('Close db', function(sqlite3){
     T.assert(this.db).assert(wasm.isPtr(this.db.pointer));
     //wasm.sqlite3__wasm_db_reset(this.db); // will leak virtual tables!
-    const strayStmt = this.db.prepare("select 1");
-    T.assert( strayStmt.pointer );
-    this.db.close();
-    T.assert(!this.db.pointer)
-      .assert(!strayStmt.pointer, "Stmt should have been finalized");
+    /* Leave some stray resources open... */
+    const stmtStray = this.db.prepare("select 1");
+    T.assert( stmtStray.pointer );
+    const stmtDupe = sqlite3.oo1.Stmt.wrapHandle(this.db, stmtStray.pointer);
+    T.assert( stmtStray.pointer === stmtDupe.pointer );
+    const dw = sqlite3.oo1.DB.wrapHandle(this.db.pointer);
+    T.assert( dw.pointer === this.db.pointer );
+    //console.debug("this.db =",this.db.pointer,this.db);
+
+    /* Close db... */
+    if( 0 ) this.db.close();
+    else capi.sqlite3_close_v2(this.db)/*as of [disposal-notification] branch*/;
+    /* Ensure the strays have been disconnected. */
+    //console.debug("this.db =",this.db.pointer,this.db);
+    T.assert(!this.db.pointer, "Expecting !db.pointer")
+      .assert(!stmtStray.pointer, "Stmt should have been finalized")
+      .assert(!stmtDupe.pointer, "Stmt should have been finalized")
+      .assert(!dw.pointer, "shared-handle wrapper should have been disconnected");
   })
 ;/* end of oo1 checks */
 
@@ -3649,6 +3823,89 @@ T.g('kvvfs')
       }
     }
   })/* kvvfs vtab */
+  .t({
+    name: 'kvvfs hot-journal rollback',
+    test: function(sqlite3){
+      /** Ensure that a hot journal can be dealt with properly.
+          Prior to 2026-12-05, a latent bug in kvvfs caused hot
+          journals to be mis-read as size 0 and ignored. */
+      const kvvfs = sqlite3.kvvfs, JDb = sqlite3.oo1.JsStorageDb;
+      const src = 'hjsrc', dest = 'hjdest';
+      kvvfs.clear(src); kvvfs.clear(dest);
+      let db = new JDb(src);
+      db.exec(['create table t(a,b);',
+               'with recursive c(x) as (select 1 union all select x+1 from c where x<300)',
+               'insert into t select x, randomblob(300) from c;']);
+      const before = kvvfs.export({name: src, decodePages: true});
+      /* Force dirty pages out to storage mid-transaction: modify existing
+         pages (journaled) and grow the db (new page records). */
+      db.exec(['pragma cache_size=2; begin;',
+               'insert into t select a+1000, randomblob(400) from t;',
+               'delete from t where a>100;']);
+      /* What a tab closed right now would leave in storage. */
+      const crashed = kvvfs.export({name: src, includeJournal: true});
+      db.exec('rollback'); db.close();
+      T.assert(crashed.journal, "No journal record: transaction never spilled")
+        .assert(crashed.pages.length > before.pages.length,
+                "Transaction did not grow the db in storage");
+      crashed.name = dest;
+      kvvfs.import(crashed, true);
+      db = new JDb(dest);            /* hot journal: rolled back here */
+      try{
+        T.assert('ok' === db.selectValue('pragma integrity_check'),
+                 "integrity_check failed");
+        T.assert(300 === db.selectValue('select count(*) from t')/* adjust */,
+                  "Expecting 300 entries");
+      }finally{ db.close(); }
+      const after = kvvfs.export({name: dest, decodePages: true, includeJournal: true});
+      T.assert(!after.journal, "Hot journal was not cleaned up")
+        .assert(after.size === before.size, "Unexpected before/after sizes")
+        .assert(after.pages.length === before.pages.length, "Leftover page records")
+        .assert(after.pages.every((p,i)=>
+          p.length===before.pages[i].length && p.every((b,j)=>b===before.pages[i][j])),
+          "Rollback did not restore the original pages");
+      kvvfs.clear(src); kvvfs.clear(dest);
+    }
+  })
+  .t({
+    name: 'kvvfs export/import with page-record gaps',
+    test: function(sqlite3){
+      /** A valid db may have no record for some pages, e.g. freelist
+          leaves which SQLite never needed to write. Prior to
+          2026-12-05, export() dropped their page numbers and
+          import() then put the following pages in the wrong
+          places. */
+      const kvvfs = sqlite3.kvvfs, JDb = sqlite3.oo1.JsStorageDb;
+      const src = 'gapsrc', dest = 'gapdest';
+      kvvfs.clear(src); kvvfs.clear(dest);
+      let db = new JDb(src);
+      db.exec(['create table t(a,b); insert into t values(1, randomblob(100));',
+               'begin;',
+               'with recursive c(x) as (select 2 union all select x+1 from c where x<41)',
+               'insert into t select x, randomblob(5000) from c;',
+               'delete from t where a>1;',
+               'commit;']);
+      db.close();
+      const exp = kvvfs.export({name: src, decodePages: true});
+      T.assert(exp.pages.some((p)=>null===p),
+               "Expecting a gap in the page records");
+      exp.name = dest;
+      kvvfs.import(exp, true);
+      db = new JDb(dest);
+      try{
+        T.assert('ok' === db.selectValue('pragma integrity_check'))
+          .assert(1 === db.selectValue('select count(*) from t'));
+      }finally{ db.close(); }
+      const exp2 = kvvfs.export({name: dest, decodePages: true});
+      T.assert(exp2.pages.length === exp.pages.length)
+        .assert(exp2.pages.every((p,i)=>{
+          const q = exp.pages[i];
+          return (null===p) ? null===q
+            : (q && p.length===q.length && p.every((b,j)=>b===q[j]));
+        }), "Round trip changed the pages");
+      kvvfs.clear(src); kvvfs.clear(dest);
+    }
+  })
 //#if enable-see
   .t({
     name: 'kvvfs SEE encryption in sessionStorage',
@@ -4059,8 +4316,9 @@ T.g('@vfsName@: @label@',
 ;/* end OPFS tests */
 //#/query
 ////////////////////////////////////////////////////////////////////////
-T.g('OPFS SyncAccessHandle Pool VFS',
-    (sqlite3)=>((isWorker() && !!sqlite3.installOpfsSAHPoolVfs) || "requires OPFS SAH Pool APIs"))
+T.g('"opfs-sahpool" VFS',
+    (sqlite3)=>((isWorker() && !!sqlite3.installOpfsSAHPoolVfs)
+                || 'requires "opfs-sahpool" VFS'))
   .t({
     name: 'SAH sanity checks',
     test: async function(sqlite3){
@@ -4129,7 +4387,7 @@ T.g('OPFS SyncAccessHandle Pool VFS',
           ()=>u1.pauseVfs(),
           (err)=>{
             return capi.SQLITE_MISUSE===err.resultCode
-              && /^SQLITE_MISUSE: Cannot pause VFS /.test(err.message);
+              && /SQLITE_MISUSE: Cannot pause VFS /.test(err.message);
           },
           "Cannot pause VFS with opened db."
         );
@@ -4240,7 +4498,7 @@ T.g('OPFS SyncAccessHandle Pool VFS',
   }/*OPFS SAH Pool sanity checks*/)
 //#if enable-see
   .t({
-    name: 'OPFS SAHPool with SEE encryption',
+    name: '"opfs-sahpool" VFS with SEE encryption',
     test: async function(sqlite3){
       const inst = sqlite3.installOpfsSAHPoolVfs,
             catcher = (e)=>{
@@ -4332,7 +4590,7 @@ T.g('Misc. APIs')
             }
           }
         });
-      }, /^Operation is illegal when statement is locked.*/)
+      }, /Operation is illegal when statement is locked.*/)
     };
     try{
       checkOp('bind');
@@ -4380,7 +4638,7 @@ T.g('Misc. APIs')
         .assert( !stmt.isBusy() );
 
       if( wasm.exports.sqlite3_column_origin_name ){
-        log("Column metadata APIs enabled");
+        //log("Column metadata APIs enabled");
         T.assert( "t" === capi.sqlite3_column_table_name(stmt, 0))
           .assert("a" === capi.sqlite3_column_origin_name(stmt, 0))
           .assert("main" === capi.sqlite3_column_database_name(stmt, 0))
@@ -4410,13 +4668,98 @@ T.g('Misc. APIs')
     }
   })
 
+  ////////////////////////////////////////////////////////////////////
+  .t("sqlite3_js_on_pointer_dispose()", function(sqlite3){
+    /* Added in 3.55.0 */
+    const jopd = sqlite3.capi.sqlite3_js_on_pointer_dispose;
+    const seenD = new Set() /* distinct pointers passed to onDispose() */;
+    const onDispose = function callee(p){
+      ++callee.nCall;
+      seenD.add(p);
+    };
+    onDispose.nCall = 0;
+    /* A second onDispose which we manually convert to wasm to test
+       jopd's handling of these. We "could" just install a wasm
+       wrapper for onDispose but we want a separate per-invocation
+       state for test purposes. */
+    const onDispose2 = function callee(p){
+      ++callee.nCall;
+      seenD.add(p);
+    };
+    onDispose2.nCall = 0;
+    let wOnDispose = wasm.installFunction("v(p)", onDispose2);
+    const udf = function callee(pCx,a){++callee.nCall;};
+    udf.nCall = 0;
+    const db = new sqlite3.oo1.DB();
+    T.assert( jopd('sqlite3*', db.pointer, wOnDispose) );
+    T.assert( jopd('sqlite3*', db.pointer, ()=>{
+      wasm.uninstallFunction(wOnDispose);
+      wOnDispose = null
+    }) );
+    const db2 = sqlite3.oo1.DB.wrapHandle(
+      db.pointer
+      /* This object must also be disconnected when db is closed. */
+    );
+    let q2;
+    try{
+      T.assert( wOnDispose )
+        .assert( jopd('sqlite3*', db.pointer, onDispose) )
+        .assert( jopd('sqlite3*', db.pointer, onDispose2) )
+      /* jopd returns "an unespecified falsy value" for arg validation
+         errors, but for the sake of testing we can differentiate
+         them... */
+        .assert( false===jopd('nope', db.pointer, onDispose),
+                 "Type ID validation failed." )
+        .assert( null===jopd('sqlite3*', 'nope', onDispose),
+                 "Pointer validation failed" )
+        .assert( undefined===jopd('sqlite3*', db.pointer, 'nope'),
+                 "Callback validation failed." );
+      db.exec(["create table t(a);",
+               "insert into t(a) values(1),(2),(3)"]);
+      db.createFunction("foo", udf);
+      const q = db.prepare("select foo(1), foo(a) from t");
+      T.assert( jopd('sqlite3_stmt*', q.pointer, onDispose) )
+        .assert( jopd('sqlite3_stmt*', db.pointer, onDispose2) )
+      q2 = sqlite3.oo1.Stmt.wrapHandle(
+        /* This object must also be disconnected when db is closed. */
+        db, q.pointer, false
+      );
+      while( q2.step() );
+      T.assert( db.isOpen() )
+        .assert( db2.isOpen() );
+      /*
+        Do not finalize() q or q2, for test purposes. q will be
+        cleaned up when a jopd event triggers for db (when it's
+        closed), and q2 will be unplugged when that happens. We assert
+        that below.
+      */
+    }finally{
+      sqlite3.capi.sqlite3_close_v2(
+        /* As of 3.55.0 this will cleanly disconnect the oo1 db object
+           instead of leaving it pointing to a stale pointer. */
+        db
+      );
+    }
+    T.assert( !db.isOpen(), "Expecting db to be disconnected" )
+      .assert( !db2.isOpen(), "Expecting db2 to be disconnected" )
+      .assert( !q2.pointer, "Lingering q2.pointer" )
+      .assert( !wOnDispose, "Lingering wasm func installation")
+      .assert( seenD.size  === 2, "db + stmt" )
+      .assert( udf.nCall   === 6, "2 UDF call points, 3 rows" )
+      .assert( onDispose.nCall  === seenD.size, "db + stmt" )
+      .assert( onDispose2.nCall === seenD.size, "db + stmt" );
+  })
+
 ////////////////////////////////////////////////////////////////////
   .t("interrupt", function(sqlite3){
     const db = new sqlite3.oo1.DB();
-    T.assert( 0===capi.sqlite3_is_interrupted(db) );
-    capi.sqlite3_interrupt(db);
-    T.assert( 0!==capi.sqlite3_is_interrupted(db) );
-    db.close();
+    try {
+      T.assert( 0===capi.sqlite3_is_interrupted(db) );
+      capi.sqlite3_interrupt(db);
+      T.assert( 0!==capi.sqlite3_is_interrupted(db) );
+    }finally{
+      db.close();
+    }
   })
 
 ////////////////////////////////////////////////////////////////////
@@ -4444,7 +4787,7 @@ T.g('Misc. APIs')
       db.close();
     }
   });
-;
+
 
 ////////////////////////////////////////////////////////////////////
 T.g('Bug Reports')
@@ -4490,7 +4833,7 @@ T.g('Bug Reports')
   })
   .t({
     name: 'r/o connection recovery from write op error',
-    predicate: ()=>hasOpfs() || "Requires OPFS to reproduce",
+    predicate: ()=>hasOpfs() || 'requires "opfs" VFS',
     //predicate: ()=>false,
     test: async function(sqlite3){
       /* https://sqlite.org/forum/forumpost/cf37d5ff1182c31081
@@ -4545,6 +4888,7 @@ T.g('Bug Reports')
       const stack = wasm.pstack.pointer;
       const pAux = wasm.pstack.alloc(4);
       let pAuxDestructed = 0;
+      const cxSeen = new Set;
       const pAuxDtor = wasm.installFunction('v(p)', function(ptr){
         //log("freeing auxdata");
         ++pAuxDestructed;
@@ -4562,20 +4906,20 @@ T.g('Bug Reports')
         db.createFunction("auxtest",{
           xFunc: function(pCx, x, y){
             T.assert(wasm.isPtr(pCx));
+            cxSeen.add(pCx);
             const localAux = capi.sqlite3_get_auxdata(pCx, 0);
             if( !localAux ){
               //log("setting auxdata");
               /**
-                 We do not currently an automated way to clean up
-                 auxdata finalizer functions (the 4th argument to
+                 We do provide an automated way to clean up auxdata
+                 finalizer functions (the 4th argument to
                  sqlite3_set_auxdata()) which get automatically
-                 converted from JS to WASM. Because of that, enabling
-                 automated conversions here would lead to leaks more
-                 often than not. Instead, follow the pattern show in
-                 this function: use wasm.installFunction() to create
-                 the function, then pass the resulting function
-                 pointer this function, and cleanup (at some point)
-                 using wasm.uninstallFunction().
+                 converted from JS to WASM because it's prohibitively
+                 expensive. Instead, follow the pattern show in this
+                 function: use wasm.installFunction() to create the
+                 function, then pass the resulting function pointer
+                 this function, and cleanup (at some point) using
+                 wasm.uninstallFunction().
               */
               ++nAuxSet;
               capi.sqlite3_set_auxdata(pCx, 0, pAux, pAuxDtor);
@@ -4587,19 +4931,22 @@ T.g('Bug Reports')
             return x;
           }
         });
+        //console.error("Before 2x UDF w/ aux data for 4 rows");
         db.exec([
           "create table t(a);",
-          "insert into t(a) values(1),(2),(1);",
+          "insert into t(a) values(1),(2),(-1),(-2);",
           "select auxtest(1,a), auxtest(1,a) from t order by a"
         ]);
+        T.assert( 2===cxSeen.size, "Else my understanding here is wrong:",
+                  cxSeen.size );
+        //console.error("After 2x UDF w/ aux data for 4 rows");
       }finally{
         db.close();
         wasm.pstack.restore(stack);
       }
-      T.assert(nAuxSet>0).assert(nAuxReused>0)
-        .assert(6===nAuxReused+nAuxSet);
-      T.assert(pAuxDestructed>0);
-      T.assert(pAuxDtorDestructed);
+      T.assert(2==nAuxSet)
+        .assert(6===nAuxReused)
+        .assert(pAuxDestructed===nAuxSet);
     }
   })
 ;/*end of Bug Reports group*/;
@@ -4642,8 +4989,13 @@ if(!globalThis.sqlite3InitModule && !isUIThread()){
                          support for locating the wasm, so remove
                          that dir part. */;
   const urlParams = new URL(globalThis.location.href).searchParams;
-  if(urlParams.has('sqlite3.dir')){
-    sqlite3Js = urlParams.get('sqlite3.dir') + '/' + sqlite3Js;
+  const s3d = urlParams.get('sqlite3.dir');
+  if( s3d ){
+    if( s3d.indexOf(':')<0 && s3d.indexOf('//')<0 ){
+      sqlite3Js = s3d + '/' + sqlite3Js;
+    }else{
+      throw new Error("Invalid sqlite3.dir value: "+s3d);
+    }
   }
   importScripts(sqlite3Js);
 }

@@ -293,6 +293,190 @@ foreach {tn mjname bDel} $tests {
   }
 }
 
+# A journal that names a super-journal file that no longer exists is
+# stale.  Recovering from it must truncate or zero the journal in
+# TRUNCATE, PERSIST, and exclusive-mode connections.  Otherwise a later
+# ROLLBACK might find the stale super-journal name at the end of the
+# journal and skip the rollback.  Build the stale journal by saving
+# a journal in the middle of a transaction, committing the transaction,
+# and then appending a super-journal name to the saved journal.
+#
+foreach {tn jmode excl} {
+  1 truncate 0
+  2 persist  0
+  3 delete   1
+  4 delete   0
+} {
+  reset_db
+  do_test 5.$tn.0 {
+    db eval {
+      CREATE TABLE t1(id INTEGER PRIMARY KEY, k TEXT, val TEXT);
+      CREATE INDEX t1k ON t1(k);
+      WITH c(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM c WHERE x<25)
+        INSERT INTO t1 SELECT x, printf('k%03d',x), hex(zeroblob(750)) FROM c;
+    }
+    db eval "PRAGMA journal_mode=$jmode"
+    db eval {
+      PRAGMA cache_size=5;
+      BEGIN;
+      UPDATE t1 SET k=printf('c%03d',id), val='COMMITTED'||hex(zeroblob(750));
+    }
+    forcecopy test.db-journal saved.journal
+    db eval COMMIT
+    db close
+    set fd [open saved.journal a]
+    fconfigure $fd -translation binary
+    set zSuper "test.db-mj1234569AB"
+    set cksum 0
+    foreach c [split $zSuper {}] {incr cksum [scan $c %c]}
+    puts -nonewline $fd [binary format I 1048577]
+    puts -nonewline $fd $zSuper
+    puts -nonewline $fd [binary format II [string length $zSuper] $cksum]
+    puts -nonewline $fd [binary format H* d9d505f920a163d7]
+    close $fd
+    forcedelete test.db-journal
+    expr {[file size saved.journal]>0}
+  } {1}
+
+  # Set the journal mode before the stale journal appears, since the
+  # journal mode pragma itself might otherwise cause the recovery.
+  sqlite3 db test.db
+  do_test 5.$tn.1 {
+    db eval "PRAGMA journal_mode=$jmode"
+    if {$excl} {db eval {PRAGMA locking_mode=EXCLUSIVE}}
+    forcecopy saved.journal test.db-journal
+    db eval {SELECT count(*) FROM t1 WHERE val LIKE 'COMMITTED%'}
+  } {25}
+  do_test 5.$tn.2 {
+    expr {![file exists test.db-journal] || [file size test.db-journal]==0}
+  } {1}
+  do_test 5.$tn.3 {
+    db eval {
+      BEGIN IMMEDIATE;
+      UPDATE t1 SET k=printf('D%03d',id), val='DIRTY'||hex(zeroblob(750))
+       WHERE id%2==0;
+    }
+    db eval ROLLBACK
+    db eval {SELECT count(*) FROM t1 WHERE val LIKE 'DIRTY%'}
+  } {0}
+  do_test 5.$tn.4 {
+    db eval {PRAGMA integrity_check}
+  } {ok}
+  db close
+}
+
+#-----------------------------------------------------------------------------
+# Bug 2026-11-29T05:02:39Z sqlite.org/bugs/info/a85d1aea7d758c2f
+# The super-journal name checksum was historically computed using the
+# native "char" type, which is signed on some platforms and unsigned on
+# others.  Recovery must accept either form when the name contains
+# non-ASCII bytes, and must still reject a checksum that is wrong in both.
+# The journal names a super-journal that does not exist, so a valid
+# checksum means the journal is stale and is ignored, while an invalid
+# checksum means the journal is rolled back.
+#
+reset_db
+do_test 6.0 {
+  db eval {
+    CREATE TABLE t1(id INTEGER PRIMARY KEY, k TEXT, val TEXT);
+    WITH c(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM c WHERE x<25)
+      INSERT INTO t1 SELECT x, printf('k%03d',x), hex(zeroblob(750)) FROM c;
+    PRAGMA cache_size=5;
+    BEGIN;
+    UPDATE t1 SET val='COMMITTED'||hex(zeroblob(750));
+  }
+  forcecopy test.db-journal saved.journal
+  db eval COMMIT
+  db close
+  forcecopy test.db saved.db
+  expr {[file size saved.journal]>0}
+} {1}
+
+set zSuper [encoding convertto utf-8 "tést.db-mj1234569AB"]
+binary scan $zSuper c* lSigned
+binary scan $zSuper cu* lUnsigned
+set cksSigned 0
+set cksUnsigned 0
+foreach b $lSigned {incr cksSigned $b}
+foreach b $lUnsigned {incr cksUnsigned $b}
+do_test 6.1 {
+  expr {$cksSigned != $cksUnsigned}
+} {1}
+
+foreach {tn cksum bStale} [list \
+  2 $cksSigned 1 \
+  3 $cksUnsigned 1 \
+  4 [expr {$cksSigned+1}] 0 \
+  5 [expr {$cksUnsigned+1}] 0 \
+] {
+  forcedelete test.db-journal
+  forcecopy saved.db test.db
+  forcecopy saved.journal test.db-journal
+  set fd [open test.db-journal a]
+  fconfigure $fd -translation binary
+  puts -nonewline $fd [binary format I 1048577]
+  puts -nonewline $fd $zSuper
+  puts -nonewline $fd [binary format II [string length $zSuper] $cksum]
+  puts -nonewline $fd [binary format H* d9d505f920a163d7]
+  close $fd
+  sqlite3 db test.db
+  do_test 6.$tn {
+    db eval {SELECT count(*)==25 FROM t1 WHERE val LIKE 'COMMITTED%'}
+  } $bStale
+  db close
+}
+
+#-------------------------------------------------------------------------
+# A multi-database COMMIT that fails while writing an attached database
+# must roll back the TEMP database without a segfault.  The TEMP journal
+# has no name, so it must not record the super-journal.  A small TEMP
+# cache makes the TEMP pager write its journal and file during COMMIT.
+# https://sqlite.org/bugs/info/ff753024fc1d1341
+#
+reset_db
+db close
+forcedelete test.db2
+testvfs tvfs
+tvfs filter xWrite
+tvfs script mj7_xwrite
+set ::mj7_fail 0
+proc mj7_xwrite {method file args} {
+  if {$::mj7_fail && [file tail $file]=="test.db2"} {
+    return SQLITE_IOERR
+  }
+  return SQLITE_OK
+}
+sqlite3 db test.db -vfs tvfs
+do_execsql_test 7.0 {
+  PRAGMA temp_store=FILE;
+  CREATE TABLE m(x);
+  INSERT INTO m VALUES(1);
+  ATTACH 'test.db2' AS aux;
+  CREATE TABLE aux.a(x);
+  INSERT INTO aux.a VALUES(1);
+  PRAGMA temp.cache_size=10;
+  CREATE TEMP TABLE tt(y);
+  WITH c(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM c WHERE i<100)
+    INSERT INTO tt SELECT randomblob(1000) FROM c;
+  BEGIN;
+    UPDATE m SET x=2;
+    UPDATE tt SET y=randomblob(1000);
+    INSERT INTO aux.a VALUES(2);
+}
+set ::mj7_fail 1
+do_catchsql_test 7.1 {
+  COMMIT;
+} {1 {disk I/O error}}
+set ::mj7_fail 0
+do_execsql_test 7.2 {
+  SELECT * FROM m;
+  SELECT * FROM aux.a;
+  SELECT count(*) FROM tt;
+} {1 1 100}
+do_test 7.3 {
+  glob -nocomplain test.db-mj*
+} {}
+db close
+tvfs delete
+
 finish_test
-
-

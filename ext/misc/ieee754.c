@@ -117,6 +117,10 @@ static void ieee754func(
       const unsigned char *x = sqlite3_value_blob(argv[0]);
       unsigned int i;
       sqlite3_uint64 v = 0;
+      if( x==0 ){
+        sqlite3_result_error_nomem(context);
+        return;
+      }
       for(i=0; i<sizeof(r); i++){
         v = (v<<8) | x[i];
       }
@@ -168,6 +172,8 @@ static void ieee754func(
     sqlite3_int64 m, e, a;
     double r;
     int isNeg = 0;
+    int rnd = 0;        /* Most significant bit shifted out of m */
+    int sticky = 0;     /* True if any lower bit shifted out was set */
     m = sqlite3_value_int64(argv[0]);
     e = sqlite3_value_int64(argv[1]);
 
@@ -182,13 +188,23 @@ static void ieee754func(
       if( m<(-9223372036854775807LL) ) return;
       isNeg = 1;
       m = -m;
-    }else if( m==0 && e>-1000 && e<1000 ){
+    }else if( m==0 ){
       sqlite3_result_double(context, 0.0);
       return;
     }
     while( (m>>32)&0xffe00000 ){
+      sticky |= rnd;
+      rnd = (int)(m&1);
       m >>= 1;
       e++;
+    }
+    if( rnd && (sticky || (m&1)!=0) ){
+      /* Round to nearest, ties to even, as CAST(m AS REAL) does. */
+      m++;
+      if( m>>53 ){
+        m >>= 1;
+        e++;
+      }
     }
     while( m!=0 && ((m>>32)&0xfff00000)==0 ){
       m <<= 1;
@@ -230,6 +246,10 @@ static void ieee754func_from_blob(
     const unsigned char *x = sqlite3_value_blob(argv[0]);
     unsigned int i;
     sqlite3_uint64 v = 0;
+    if( x==0 ){
+      sqlite3_result_error_nomem(context);
+      return;
+    }
     for(i=0; i<sizeof(r); i++){
       v = (v<<8) | x[i];
     }

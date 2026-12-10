@@ -204,7 +204,7 @@ zulu_time:
 **
 ** Return 1 if there is a parsing error and 0 on success.
 */
-static int parseHhMmSs(const char *zDate, DateTime *p){
+static int parseHhMmSs(const char *zDate, DateTime *p, int bAllowTZ){
   int h, m, s;
   double ms = 0.0;
   if( getDigits(zDate, "20c:20e", &h, &m)!=2 ){
@@ -240,6 +240,11 @@ static int parseHhMmSs(const char *zDate, DateTime *p){
   p->h = h;
   p->m = m;
   p->s = s + ms;
+  if( !bAllowTZ ){
+    /* Allow whitespace after a time shift, even if the TZ is disallowed */
+    while( sqlite3Isspace(*zDate) ) zDate++;
+    if( zDate[0] ) return 1;
+  }
   if( parseTimezone(zDate, p) ) return 1;
   return 0;
 }
@@ -356,9 +361,10 @@ static int parseYyyyMmDd(const char *zDate, DateTime *p){
   if( getDigits(zDate, "40f-21a-21d", &Y, &M, &D)!=3 ){
     return 1;
   }
+  if( neg ) Y = -Y;
   zDate += 10;
   while( sqlite3Isspace(*zDate) || 'T'==*(u8*)zDate ){ zDate++; }
-  if( parseHhMmSs(zDate, p)==0 ){
+  if( parseHhMmSs(zDate, p, 1)==0 ){
     if( p->h==24 ){
       int mxD = daysOfMonth(Y,M);
       p->h = 0;
@@ -379,7 +385,7 @@ static int parseYyyyMmDd(const char *zDate, DateTime *p){
   }
   p->validJD = 0;
   p->validYMD = 1;
-  p->Y = neg ? -Y : Y;
+  p->Y = Y;
   p->M = M;
   p->D = D;
   computeFloor(p);
@@ -449,7 +455,7 @@ static int parseDateOrTime(
   double r;
   if( parseYyyyMmDd(zDate,p)==0 ){
     return 0;
-  }else if( parseHhMmSs(zDate, p)==0 ){
+  }else if( parseHhMmSs(zDate, p, 1)==0 ){
     return 0;
   }else if( sqlite3StrICmp(zDate,"now")==0 && sqlite3NotPureFunc(context) ){
     return setDateTimeToCurrent(context, p);
@@ -641,6 +647,11 @@ static int toLocaltime(
   memset(&sLocal, 0, sizeof(sLocal));
 
   computeJD(p);
+  if( !validJulianDay(p->iJD) ){
+    /* There is no local time for a date that is out of range */
+    datetimeError(p);
+    return SQLITE_OK;
+  }
   if( p->iJD<2108667600*(i64)100000 /* 1970-01-01 */
    || p->iJD>2130141456*(i64)100000 /* 2038-01-18 */
   ){
@@ -814,20 +825,15 @@ static int parseModifier(
       p->tz = 0;
       p->validJD = 0;
       if( sqlite3_stricmp(z,"month")==0 ){
-        p->D = 1;
-        p->M++;
-        if( p->M>12 ){
-          p->Y++;
-          p->M = 1;
-        }
-        computeFloor(p);
-        computeJD(p);
-        p->iJD -= (p->nFloor+1)*86400000;
-        clearYMD_HMS_TZ(p);
+        /* Set the day directly, as the first day of the next month
+        ** is out of range for December of 9999. */
+        p->D = daysOfMonth(p->Y, p->M);
+        p->nFloor = 0;
         rc = 0;
       }else if( sqlite3_stricmp(z,"year")==0 ){
         p->M = 12;
         p->D = 31;
+        p->nFloor = 0;
         rc = 0;
       }else if( sqlite3_stricmp(z,"day")==0 ){
         rc = 0;
@@ -844,6 +850,7 @@ static int parseModifier(
       if( sqlite3_stricmp(z, "floor")==0 ){
         computeJD(p);
         p->iJD -= p->nFloor*86400000;
+        p->nFloor = 0;
         clearYMD_HMS_TZ(p);
         rc = 0;
       }
@@ -907,7 +914,9 @@ static int parseModifier(
           i64 iGuess;               /* Guess at the corresponding utc time */
           int cnt = 0;              /* Safety to prevent infinite loop */
           i64 iErr;                 /* Guess is off by this much */
+          int useSubsec;            /* Saved subseconds flag */
 
+          useSubsec = p->useSubsec;
           computeJD(p);
           iGuess = iOrigJD = p->iJD;
           iErr = 0;
@@ -919,6 +928,10 @@ static int parseModifier(
             new.validJD = 1;
             rc = toLocaltime(&new, pCtx);
             if( rc ) return rc;
+            if( new.isError ){
+              datetimeError(p);
+              return SQLITE_OK;
+            }
             computeJD(&new);
             iErr = new.iJD - iOrigJD;
           }while( iErr && cnt++<3 );
@@ -927,6 +940,7 @@ static int parseModifier(
           p->validJD = 1;
           p->isUtc = 1;
           p->isLocal = 0;
+          p->useSubsec = useSubsec;
         }
         rc = SQLITE_OK;
       }
@@ -961,6 +975,7 @@ static int parseModifier(
           if( strchr(z+8,'-')!=0 ) p->iJD -= 7*86400000;
         }
         clearYMD_HMS_TZ(p);
+        p->nFloor = 0;
         rc = 0;
       }
       break;
@@ -1000,10 +1015,12 @@ static int parseModifier(
       p->validJD = 0;
       if( sqlite3_stricmp(z,"month")==0 ){
         p->D = 1;
+        p->nFloor = 0;
         rc = 0;
       }else if( sqlite3_stricmp(z,"year")==0 ){
         p->M = 1;
         p->D = 1;
+        p->nFloor = 0;
         rc = 0;
       }else if( sqlite3_stricmp(z,"day")==0 ){
         rc = 0;
@@ -1100,17 +1117,26 @@ static int parseModifier(
 
         DateTime tx;
         sqlite3_int64 day;
+        int is24hr;            /* 1 for a shift of exactly 24:00 */
+        int bTimeOnly = z2==z; /* This is not the HH:MM tail of a
+                               ** +/-YYYY-MM-DD HH:MM shift, whose own
+                               ** nFloor must survive (e0fe679e7c) */
         if( !sqlite3Isdigit(*z2) ) z2++;
         memset(&tx, 0, sizeof(tx));
-        if( parseHhMmSs(z2, &tx) ) break;
+        if( parseHhMmSs(z2, &tx, 0) ){
+          break;  /* HH:MM:SS.FFF failed to parse */
+        }
+        is24hr = tx.h==24;
         computeJD(&tx);
         tx.iJD -= 43200000;
         day = tx.iJD/86400000;
         tx.iJD -= day*86400000;
+        if( is24hr ) tx.iJD += (sqlite3_int64)86400000;
         if( z0=='-' ) tx.iJD = -tx.iJD;
         computeJD(p);
         clearYMD_HMS_TZ(p);
         p->iJD += tx.iJD;
+        if( bTimeOnly ) p->nFloor = 0;
         rc = 0;
         break;
       }
@@ -1208,12 +1234,14 @@ static int isDate(
     z = sqlite3_value_text(argv[i]);
     n = sqlite3_value_bytes(argv[i]);
     if( z==0 || parseModifier(context, (char*)z, n, p, i) ) return 1;
+    if( p->isError ) return 1;
   }
   computeJD(p);
   if( p->isError || !validJulianDay(p->iJD) ) return 1;
-  if( argc==1 && p->validYMD && p->D>28 ){
+  if( p->validYMD && p->D>28 ){
     /* Make sure a YYYY-MM-DD is normalized.
-    ** Example: 2023-02-31 -> 2023-03-03 */
+    ** Example: 2023-02-31 -> 2023-03-03
+    */
     assert( p->validJD );
     p->validYMD = 0;  
   }
@@ -1452,6 +1480,19 @@ static int daysAfterSunday(DateTime *pDate){
 }
 
 /*
+** Append the year Y to pStr as at least 4 digits, preceded by "-" if
+** the year is negative.  This is the same format used by date() and
+** datetime().
+*/
+static void appendYear(sqlite3_str *pStr, int Y){
+  if( Y<0 ){
+    sqlite3_str_appendf(pStr, "-%04d", -Y);
+  }else{
+    sqlite3_str_appendf(pStr, "%04d", Y);
+  }
+}
+
+/*
 **    strftime( FORMAT, TIMESTRING, MOD, MOD, ...)
 **
 ** Return a string described by FORMAT.  Conversions as follows:
@@ -1524,7 +1565,8 @@ static void strftimeFunc(
         break;
       }
       case 'F': {
-        sqlite3_str_appendf(pRes, "%04d-%02d-%02d", x.Y, x.M, x.D);
+        appendYear(pRes, x.Y);
+        sqlite3_str_appendf(pRes, "-%02d-%02d", x.M, x.D);
         break;
       }
       case 'G': /* Fall thru */
@@ -1536,9 +1578,9 @@ static void strftimeFunc(
         y.validYMD = 0;
         computeYMD(&y);
         if( cf=='g' ){
-          sqlite3_str_appendf(pRes, "%02d", y.Y%100);
+          sqlite3_str_appendf(pRes, "%02d", (y.Y<0 ? -y.Y : y.Y)%100);
         }else{
-          sqlite3_str_appendf(pRes, "%04d", y.Y);
+          appendYear(pRes, y.Y);
         }
         break;
       }
@@ -1630,7 +1672,7 @@ static void strftimeFunc(
         break;
       }
       case 'Y': {
-        sqlite3_str_appendf(pRes,"%04d",x.Y);
+        appendYear(pRes, x.Y);
         break;
       }
       case '%': {

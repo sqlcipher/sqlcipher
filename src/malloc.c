@@ -266,6 +266,9 @@ static void mallocWithAlarm(int n, void **pp){
   ** or else a crash results.  Hence, do not attempt to optimize out the
   ** following xRoundup() call. */
   nFull = sqlite3GlobalConfig.m.xRoundup(n);
+  /* An xRoundup() result smaller than n, other than 0, is a bug in the
+  ** custom allocator.  A result of 0 causes the allocation to fail. */
+  assert( nFull>=n || nFull==0 );
 
   sqlite3StatusHighwater(SQLITE_STATUS_MALLOC_SIZE, n);
   if( mem0.alarmThreshold>0 ){
@@ -292,6 +295,7 @@ static void mallocWithAlarm(int n, void **pp){
     p = sqlite3GlobalConfig.m.xMalloc(nFull);
   }
 #endif
+  assert( p==0 || nFull>0 );  /* xMalloc(0) must return NULL */
   if( p ){
     nFull = sqlite3MallocSize(p);
     sqlite3StatusUp(SQLITE_STATUS_MEMORY_USED, nFull);
@@ -531,6 +535,8 @@ void *sqlite3Realloc(void *pOld, u64 nBytes){
   ** argument to xRealloc is always a value returned by a prior call to
   ** xRoundup. */
   nNew = sqlite3GlobalConfig.m.xRoundup((int)nBytes);
+  /* A result of 0 from xRoundup() causes the allocation to fail. */
+  assert( nNew>=(int)nBytes || nNew==0 );
   if( nOld==nNew ){
     pNew = pOld;
   }else if( sqlite3GlobalConfig.bMemstat ){
@@ -554,6 +560,7 @@ void *sqlite3Realloc(void *pOld, u64 nBytes){
       pNew = sqlite3GlobalConfig.m.xRealloc(pOld, nNew);
     }
 #endif
+    assert( pNew==0 || nNew>0 );  /* xRealloc(p,0) must return NULL */
     if( pNew ){
       nNew = sqlite3MallocSize(pNew);
       sqlite3StatusUp(SQLITE_STATUS_MEMORY_USED, nNew-nOld);
@@ -561,6 +568,7 @@ void *sqlite3Realloc(void *pOld, u64 nBytes){
     sqlite3_mutex_leave(mem0.mutex);
   }else{
     pNew = sqlite3GlobalConfig.m.xRealloc(pOld, nNew);
+    assert( pNew==0 || nNew>0 );  /* xRealloc(p,0) must return NULL */
   }
   assert( EIGHT_BYTE_ALIGNMENT(pNew) ); /* IMP: R-11148-40995 */
   return pNew;

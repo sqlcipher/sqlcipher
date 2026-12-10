@@ -13,6 +13,8 @@
   typedef unsigned char u8;
 #endif
 
+#include "sqliteInt.h"
+
 extern const char *sqlite3ErrName(int);
 
 typedef struct TestSession TestSession;
@@ -102,7 +104,9 @@ int sql_exec_changeset(
 static int sqlite3_test_changeset(int, void *, char **);
 static void assert_changeset_is_ok(int n, void *p){
   char *z = 0;
+  sqlite3BeginBenignMalloc();
   (void)sqlite3_test_changeset(n, p, &z);
+  sqlite3EndBenignMalloc();
   assert( z==0 );
 }
 #else
@@ -1174,6 +1178,10 @@ static int SQLITE_TCLAPI test_sqlite3changeset_concat(
         testStreamOutput, (void*)&sOut
     );
   }else{
+    /* Seed the output variables with garbage. The documentation says that
+    ** sqlite3changeset_concat() sets both to zero if an error occurs. */
+    sOut.p = (void*)&sOut;
+    sOut.n = -1;
     rc = sqlite3changeset_concat(
         sLeft.nData, sLeft.aData, sRight.nData, sRight.aData, &sOut.n, &sOut.p
     );
@@ -1183,6 +1191,12 @@ static int SQLITE_TCLAPI test_sqlite3changeset_concat(
   free(sRight.aData);
 
   if( rc!=SQLITE_OK ){
+    if( sLeft.nStream<=0 && (sOut.p!=0 || sOut.n!=0) ){
+      Tcl_SetObjResult(interp, Tcl_NewStringObj(
+          "sqlite3changeset_concat() did not zero output on error", -1
+      ));
+      return TCL_ERROR;
+    }
     rc = test_session_error(interp, rc, 0);
   }else{
     assert_changeset_is_ok(sOut.n, sOut.p);

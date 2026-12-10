@@ -76,6 +76,8 @@ production releases.
 Library integrators that manage `SONAME` are advised to update the version at build time
 using `-soname` or `./configure --soname` for this release.
 
+## [4.22.0] - (December 2026 - [4.22.0 changes])
+
 ## [4.21.0] - (December 2026 - [4.21.0 changes])
 - Fix a rare cache corruption where the rollback of a schema modification could cause
   the statements to fail with `SQLITE_CORRUPT` while the underlying database is intact
@@ -467,6 +469,8 @@ using `-soname` or `./configure --soname` for this release.
 [5.0.0-beta.1 changes]: https://github.com/sqlcipher/sqlcipher/compare/v5.0.0-beta...v5.0.0-beta.1
 [5.0.0-beta]: https://github.com/sqlcipher/sqlcipher/tree/v5.0.0-beta
 [5.0.0-beta changes]: https://github.com/sqlcipher/sqlcipher/compare/v4.19.0...v5.0.0-beta
+[4.22.0]: https://github.com/sqlcipher/sqlcipher/tree/v4.22.0
+[4.22.0 changes]: https://github.com/sqlcipher/sqlcipher/compare/v4.21.0...v4.22.0
 [4.21.0]: https://github.com/sqlcipher/sqlcipher/tree/v4.21.0
 [4.21.0 changes]: https://github.com/sqlcipher/sqlcipher/compare/v4.20.0...v4.21.0
 [4.20.0]: https://github.com/sqlcipher/sqlcipher/tree/v4.20.0

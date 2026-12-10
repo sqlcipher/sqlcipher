@@ -337,6 +337,20 @@ do_test 1.71 {
 <td>Ἀμήν
 </tr>
 }
+do_test 1.71.1 {
+  set result "\n[db format -style html -null XX {SELECT * FROM t1}]"
+} {
+<tr>
+<td>1
+<td>2.5
+<td>three
+</tr>
+<tr>
+<td>BLOB
+<td>XX
+<td>Ἀμήν
+</tr>
+}
 do_test 1.72 {
   set result "\n[db format -style html {
      SELECT 'ab<cd' AS a, 'ab&cd' as b,
@@ -444,6 +458,22 @@ do_test 1.86 {
 } {
 INSERT INTO "drop"("a-b",b,"123") VALUES(1,2.5,'three');
 INSERT INTO "drop"("a-b",b,"123") VALUES(x'424c4f42',NULL,'Ἀμήν');
+/* 2 rows inserted */
+}
+do_test 1.87 {
+  set result "\n[db format -style insert -multiinsert 100 \
+      -rowcount on {SELECT a FROM t1}]"
+} {
+INSERT INTO tab VALUES(1),
+  (x'424c4f42');
+/* 2 rows inserted */
+}
+do_test 1.88 {
+  set result "\n[db format -style insert -multiinsert 1 \
+      -rowcount on {SELECT a FROM t1}]"
+} {
+INSERT INTO tab VALUES(1);
+INSERT INTO tab VALUES(x'424c4f42');
 /* 2 rows inserted */
 }
 
@@ -1460,6 +1490,53 @@ do_test 14.7 {
   db format -style list -columnsep { } -fpfmt {} {SELECT 100, 2.5}
 } {100 2.5}
 
+# Bug 2026-10-20T13:22:11Z
+do_test 15.0 {
+  db format -style list {SELECT 1 WHERE 0; SELECT 1 WHERE 0;}
+} {}
+
+# Line mode with column names wider than the screen width.
+#
+do_test 16.1 {
+  set result "\n[db format -style line -screenwidth 10 -linelimit 4 \
+                 {SELECT 'abc' AS averyveryverylongcolumnname}]"
+} {
+averyveryverylongcolumnname: ab
+                             c
+}
+do_test 16.2 {
+  set result "\n[db format -style line -screenwidth 10 \
+                 {SELECT 'abc' AS averyveryverylongcolumnname}]"
+} {
+averyveryverylongcolumnname: ab
+                             c
+}
+do_test 16.3 {
+  set result "\n[db format -style line -screenwidth 4 \
+                 {SELECT unistr('中文') AS a}]"
+} [subst -nocommands -novariables {
+a: 中
+   文
+}]
+
+# Bug e00387d23fe408eb: Column names that contain control characters
+# were truncated by one character for each control character.  Make
+# whitespace and control characters visible so that the comparison
+# is exact.
+#
+proc visible_line {sql} {
+  string map {" " . "\t" <TAB> "\n" <NL> "\x01" <01> "\x02" <02>} \
+      [db format -style line $sql]
+}
+do_test 17.1 {
+  visible_line "SELECT 1 AS \"a\tbcd\", 2 AS b"
+} {a<TAB>bcd:.1<NL>...b:.2<NL>}
+do_test 17.2 {
+  visible_line "SELECT 1 AS \"line1\nline2\""
+} {line1<NL>line2:.1<NL>}
+do_test 17.3 {
+  visible_line "SELECT 1 AS \"a\x01\x02xyz\", 2 AS b"
+} {a<01><02>xyz:.1<NL>...b:.2<NL>}
 
 db close
 

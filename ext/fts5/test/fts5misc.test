@@ -731,7 +731,83 @@ do_execsql_test 29.2 {
   SELECT rowid, fts5_test_columntotalsize( t1 ) FROM t1('baz');
 } {1 {4 4 4} 2 {4 4 4}}
 
+# Bug 2026-10-23T03:10:17Z
+#
+do_execsql_test 30.1 {
+  DROP TABLE IF EXISTS t1;
+  CREATE VIRTUAL TABLE t1 USING fts5(x, tokendata=1, prefix=1);
+  INSERT INTO t1 VALUES('vv aa');
+  BEGIN;
+  INSERT INTO t1 VALUES('vv aa');
+  SELECT rowid FROM t1 WHERE t1 MATCH 'v* AND aa';
+  COMMIT;
+} {1 2}
 
+#-------------------------------------------------------------------------
+reset_db
+fts5_aux_test_functions db
+do_execsql_test 31.0 {
+  CREATE VIRTUAL TABLE t1 USING fts5(x);
+  INSERT INTO t1 VALUES('x y z'), ('x y z');
+}
+
+do_execsql_test 31.1 {
+  SELECT rowid FROM t1('x') WHERE bm25(t1)!='fred';
+} {1 2}
+
+do_execsql_test 31.2 {
+  SELECT rowid FROM t1 WHERE t1='x' AND bm25(t1)!='fred';
+} {1 2}
+
+#-------------------------------------------------------------------------
+# https://sqlite.org/bugs/forumpost/a62ee29195
+#
+# A user index on the %_data table causes FTS5's internal writes to
+# that table to use a statement transaction. If such a statement then
+# returns SQLITE_SCHEMA (because the schema was changed), the statement
+# rollback invokes xRollbackTo on the FTS5 table, which zeroes the
+# cached pgsz value in the middle of a merge operation.
+#
+reset_db
+do_execsql_test 32.0 {
+  CREATE VIRTUAL TABLE t1 USING fts5(a);
+  INSERT INTO t1(t1, rank) VALUES('pgsz', 32);
+  WITH s(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM s WHERE i<24)
+  INSERT INTO t1(rowid,a) SELECT i*100,
+    iif(i<=4, replace(hex(zeroblob(48)),'00','sdcmn '),
+        't_'||printf('%02d',i)||' sdcmn'
+    ) FROM s;
+  CREATE INDEX i1 ON t1_data(block);
+  WITH s(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM s WHERE i<64)
+  INSERT INTO t1(rowid,a)
+    SELECT 640000000000+i, iif(i<=2, 'rarelow dlterm', 'dlterm') FROM s;
+  CREATE TABLE x1(y);
+}
+
+do_execsql_test 32.1 {
+  INSERT INTO t1(t1, rank) VALUES('merge', -16);
+  INSERT INTO t1(t1) VALUES('integrity-check');
+}
+
+
+#-------------------------------------------------------------------------
+# https://sqlite.org/bugs/forumpost/4f8a7564af
+#
+# Two MATCH constraints on the same FTS5 table, where combining the two
+# expressions with AND exceeds the expression depth limit. The error
+# message allocated by sqlite3Fts5ParseError() within
+# sqlite3Fts5ExprAnd() was leaked.
+#
+reset_db
+do_execsql_test 33.0 {
+  CREATE VIRTUAL TABLE ft USING fts5(a);
+  INSERT INTO ft(rowid, a) VALUES(1, 'x y0 z');
+}
+
+set q x
+for {set i 0} {$i<256} {incr i} { append q " NOT y$i" }
+do_catchsql_test 33.1 {
+  SELECT count(*) FROM ft WHERE ft MATCH $q AND ft MATCH 'z';
+} {1 {SQL logic error}}
 
 finish_test
-
