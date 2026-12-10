@@ -629,9 +629,15 @@ static void (*const sqlcipher_fini_func)(void) __attribute__((used, section(".fi
 
 static void sqlcipher_exportFunc(sqlite3_context*, int, sqlite3_value**);
 static void sqlcipher_migrateFunc(sqlite3_context*, int, sqlite3_value**);
+static void sqlcipher_rekeyFunc(sqlite3_context*, int, sqlite3_value**);
 
 
-/* see sqliteInt.h */
+/* These two static FuncDefs represent "internal" user defined functions for operations
+ * that must be executed through the VDBE. They are not registered with
+ * sqlite3_create_function so that they don't appear as usable SQL functions
+ * to a user. Instead they are manually defined and then supplied directly
+ * to sqlite3VdbeAddFunctionCall. See sqliteInt.h for the struct definition. */
+
 static struct FuncDef sqlcipher_migrateFuncDef = {
   /* i16 nArg; */ 0,
   /* u32 funcFlags */ 0,
@@ -642,6 +648,19 @@ static struct FuncDef sqlcipher_migrateFuncDef = {
   /* void (*xValue)(sqlite3_context*); */ 0,
   /* void (*xInverse)(sqlite3_context*,int,sqlite3_value**); */ 0,
   /* const char *zName; */ "sqlcipher_migrate",
+  /* union { FuncDef *pHash; FuncDestructor *pDestructor; } u */ {0}
+};
+
+static struct FuncDef sqlcipher_rekeyFuncDef = {
+  /* i16 nArg; */ 2,
+  /* u32 funcFlags */ 0,
+  /* void *pUserData; */ 0,
+  /* FuncDef *pNext; */ 0,
+  /* void (*xSFunc)(sqlite3_context*,int,sqlite3_value**); */ sqlcipher_rekeyFunc,
+  /* void (*xFinalize)(sqlite3_context*); */ 0,
+  /* void (*xValue)(sqlite3_context*); */ 0,
+  /* void (*xInverse)(sqlite3_context*,int,sqlite3_value**); */ 0,
+  /* const char *zName; */ "sqlcipher_rekey",
   /* union { FuncDef *pHash; FuncDestructor *pDestructor; } u */ {0}
 };
 
@@ -3460,6 +3479,26 @@ static int sqlcipher_set_btree_pagesize(sqlite3 *db, Db *pDb, sqlcipher_ctx *ctx
 
 #define SQLCIPHER_KEY_ERROR "An error occurred with PRAGMA key or rekey." \
 
+static void sqlcipher_rekeyFunc(sqlite3_context *context, int argc, sqlite3_value **argv) {
+  sqlite3 *db = sqlite3_context_db_handle(context);
+  const char *zDb = NULL;
+  const char *zKey = NULL;
+  int nKey = 0;
+  int rc;
+
+  if(sqlite3_value_type(argv[0]) == SQLITE_TEXT) {
+    zDb = (const char*) sqlite3_value_text(argv[0]);
+  }
+  zKey = (const char*) sqlite3_value_blob(argv[1]);
+  nKey = sqlite3_value_bytes(argv[1]);
+  if((rc = sqlite3_rekey_v2(db, zDb, zKey, nKey)) != SQLITE_OK) {
+    sqlcipher_log(SQLCIPHER_LOG_ERROR, SQLCIPHER_LOG_CORE, "%s: error rc=%d from rekey", __func__, rc);
+    sqlite3_result_error(context, SQLCIPHER_KEY_ERROR, -1);
+  } else {
+    sqlite3_result_text(context, "ok", -1, SQLITE_TRANSIENT);
+  }
+}
+
 static int sqlcipher_db_set_pass(sqlite3* db, int nDb, const void *zKey, int nKey, int for_ctx) {
   struct Db *pDb = &db->aDb[nDb];
   sqlcipher_log(SQLCIPHER_LOG_DEBUG, SQLCIPHER_LOG_CORE, "%s: db=%p nDb=%d for_ctx=%d", __func__, db, nDb, for_ctx);
@@ -3518,15 +3557,47 @@ int sqlcipher_pragma(sqlite3* db, const char *zDb, int iDb, Parse *pParse, const
 
       if(sqlite3_stricmp(zLeft,"key")==0 || sqlite3_stricmp(zLeft,"hexkey")==0 || sqlite3_stricmp(zLeft,"textkey")==0){
         rc = sqlite3_key_v2(db, zDb, zKey, n);
-      }else{
-        rc = sqlite3_rekey_v2(db, zDb, zKey, n);
-      }
 
-      if( rc==SQLITE_OK ){
-        sqlcipher_vdbe_return_string(pParse, "ok", "ok", P4_TRANSIENT);
-      } else {
-        sqlite3ErrorMsg(pParse, SQLCIPHER_KEY_ERROR);
-        sqlcipher_log(SQLCIPHER_LOG_ERROR, SQLCIPHER_LOG_CORE, "%s: error rc=%d from key operation", __func__, rc);
+        if( rc==SQLITE_OK ){
+          sqlcipher_vdbe_return_string(pParse, "ok", "ok", P4_TRANSIENT);
+        } else {
+          sqlite3ErrorMsg(pParse, SQLCIPHER_KEY_ERROR);
+          sqlcipher_log(SQLCIPHER_LOG_ERROR, SQLCIPHER_LOG_CORE, "%s: error rc=%d from key operation", __func__, rc);
+        }
+      } else { /* rekey, textrekey, or hexrekey */
+        /* Upstream SQLite commit 607dffbefa (https://sqlite.org/src/info/607dffbefa7a80e4)
+         * blocks DDL statements under an active parser. This prevented PRAGMA rekey from executing
+         * VACUUM for plaintext-to-encrypted rekeys, so we invoke outside of the parser using Vdbe directly. */
+        int r_db, r_key, r_result;
+        char *key = NULL;
+        Vdbe *v = sqlite3GetVdbe(pParse);
+
+        /* allocate registers for the vdbe call */
+        r_db = ++pParse->nMem;
+        r_key = ++pParse->nMem;
+        r_result = ++pParse->nMem;
+
+        if(n > 0) {
+          if(!(key = sqlite3DbStrNDup(db, zKey, n))) {
+            sqlcipher_log(SQLCIPHER_LOG_ERROR, SQLCIPHER_LOG_CORE, "%s: failed to copy rekey key", __func__);
+            sqlite3ErrorMsg(pParse, SQLCIPHER_KEY_ERROR);
+            return 1;
+          }
+        }
+
+        sqlite3VdbeSetNumCols(v, 1);
+        sqlite3VdbeSetColName(v, 0, COLNAME_NAME, "rekey", SQLITE_STATIC);
+
+        /* add database name */
+        if(zDb) {
+          sqlite3VdbeAddOp4(v, OP_String8, 0, r_db, 0, zDb, P4_TRANSIENT);
+        } else {
+          sqlite3VdbeAddOp2(v, OP_Null, 0, r_db);
+        }
+
+        sqlite3VdbeAddOp4(v, OP_Blob, n, r_key, 0, key, P4_DYNAMIC);
+        sqlite3VdbeAddFunctionCall(pParse, 0, r_db, r_result, 2, &sqlcipher_rekeyFuncDef, 0);
+        sqlite3VdbeAddOp2(v, OP_ResultRow, r_result, 1);
       }
     } else {
       sqlite3ErrorMsg(pParse, SQLCIPHER_KEY_ERROR);
@@ -4796,7 +4867,6 @@ int sqlite3_rekey_v2(sqlite3 *db, const char *zDb, const void *pKey, int nKey) {
   Pgno pgno;
   PgHdr *page;
   Pager *pPager = NULL;
-  char *vacuum_sql = NULL;
   char *page_size_sql = NULL;
   char *set_journal_delete_sql = NULL;
   char *set_journal_back_sql = NULL;
@@ -4810,6 +4880,7 @@ int sqlite3_rekey_v2(sqlite3 *db, const char *zDb, const void *pKey, int nKey) {
   int frames = 0, checkpointed = 0;
   u32 data_version = 0;
   sqlite3_file *sfd = NULL;
+  char *pzErrMsg = NULL;
 
   sqlcipher_log(SQLCIPHER_LOG_DEBUG, SQLCIPHER_LOG_CORE, "%s: db=%p zDb=%s", __func__, db, zDb);
   
@@ -4956,12 +5027,6 @@ int sqlite3_rekey_v2(sqlite3 *db, const char *zDb, const void *pKey, int nKey) {
       goto cleanup;
     }
 
-    if(!(vacuum_sql = sqlite3_mprintf("VACUUM %w", db_name))) {
-      sqlcipher_log(SQLCIPHER_LOG_ERROR, SQLCIPHER_LOG_CORE, "%s: failed to format VACUUM SQL", __func__);
-      rc = SQLITE_NOMEM;
-      goto cleanup;
-    }
-
     /* aligning the database page size and reserve size must happen for an unencrypted database
      * before we can encrypt it. This is a two step process, first the page size must be increased
      * or decreased to the sqlcipher default and vacuumed if necessary. We only run step one if the 
@@ -4975,8 +5040,8 @@ int sqlite3_rekey_v2(sqlite3 *db, const char *zDb, const void *pKey, int nKey) {
         goto cleanup;
       } 
 
-      if((rc = sqlite3_exec(db, vacuum_sql, 0, 0, 0)) != SQLITE_OK) {
-        sqlcipher_log(SQLCIPHER_LOG_ERROR, SQLCIPHER_LOG_CORE, "%s: %s failed for unencrypted db %d", __func__, vacuum_sql, rc);
+      if((rc = sqlite3RunVacuum(&pzErrMsg, db, db_index, NULL)) != SQLITE_OK) {
+        sqlcipher_log(SQLCIPHER_LOG_ERROR, SQLCIPHER_LOG_CORE, "%s: sqlite3RunVacuum failed: %s", __func__, pzErrMsg);
         goto cleanup;
       } 
     }
@@ -4987,8 +5052,8 @@ int sqlite3_rekey_v2(sqlite3 *db, const char *zDb, const void *pKey, int nKey) {
       goto cleanup;
     }
 
-    if((rc = sqlite3_exec(db, vacuum_sql, 0, 0, 0)) != SQLITE_OK) {
-      sqlcipher_log(SQLCIPHER_LOG_ERROR, SQLCIPHER_LOG_CORE, "%s: %s failed for unencrypted db %d", __func__, vacuum_sql, rc);
+    if((rc = sqlite3RunVacuum(&pzErrMsg, db, db_index, NULL)) != SQLITE_OK) {
+      sqlcipher_log(SQLCIPHER_LOG_ERROR, SQLCIPHER_LOG_CORE, "%s: sqlite3RunVacuum failed: %s", __func__, pzErrMsg);
       goto cleanup;
     } 
 
@@ -5111,7 +5176,7 @@ int sqlite3_rekey_v2(sqlite3 *db, const char *zDb, const void *pKey, int nKey) {
   }
 
 cleanup:
-  if(vacuum_sql) sqlite3_free(vacuum_sql);
+  if(pzErrMsg) sqlite3_free(pzErrMsg);
   if(page_size_sql) sqlite3_free(page_size_sql);
   if(set_journal_delete_sql) sqlite3_free(set_journal_delete_sql);
   if(get_journal_sql) sqlite3_free(get_journal_sql);
