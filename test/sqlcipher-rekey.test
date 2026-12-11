@@ -248,11 +248,11 @@ db close
 file delete -force test.db
 file delete -force new.db
 
-# create a new database, insert multiple pages of data
-# set the cache size to zero to make sure writes
-# are immediately written, set the error flag
-# and allow it to rollback. 
 foreach mode {delete wal} {
+  # create a new database, insert multiple pages of data
+  # set the cache size to zero to make sure writes
+  # are immediately written, set the error flag
+  # and allow it to rollback. 
   do_test rekey-error-$mode {
     sqlite_orig db test.db
 
@@ -294,6 +294,128 @@ foreach mode {delete wal} {
     "]
 
   } {500 {1 {An error occurred with PRAGMA key or rekey.}} {ok 500 ok}}
+  db close
+  file delete -force test.db
+
+  # same as above, but verify that a write on the same
+  # connection after the failed rekey still uses the
+  # original key
+  do_test rekey-error-write-same-conn-$mode {
+    sqlite_orig db test.db
+
+    set rc {}
+
+    execsql "
+      PRAGMA key = $hexkey;
+      PRAGMA journal_mode = $mode;
+      CREATE TABLE t1(a,b);
+      BEGIN;
+    "
+
+    for {set i 1} {$i<=5000} {incr i} {
+      execsql "INSERT INTO t1 VALUES($i,zeroblob(5000));"
+    }
+    execsql {
+      COMMIT;
+      PRAGMA wal_checkpoint(TRUNCATE);
+    }
+
+    lappend rc [execsql {
+      SELECT count(*) FROM t1;
+    }]
+
+    execsql {
+      PRAGMA cipher_test_on = fail_rekey;
+    }
+
+    lappend rc [catchsql "
+      PRAGMA cache_size = 0;
+      PRAGMA rekey = $hexkey2;
+    "]
+
+    execsql {
+      PRAGMA cipher_test_off = fail_rekey;
+    }
+
+    # the rekey was rolled back, so the original key
+    # must still be valid for writes on this connection
+    lappend rc [catchsql {
+      INSERT INTO t1 VALUES(5001,zeroblob(5000));
+    }]
+
+    db close
+    sqlite_orig db test.db
+
+    # the transaction should have been rolled back
+    # so the old key should work
+    lappend rc [execsql "
+      PRAGMA key = $hexkey;
+      SELECT count(*) FROM t1;
+      PRAGMA integrity_check;
+      PRAGMA cipher_integrity_check;
+    "]
+
+  } {5000 {1 {An error occurred with PRAGMA key or rekey.}} {0 {}} {ok 5001 ok}}
+  db close
+  file delete -force test.db
+
+  # a second connection holds a write transaction, so the
+  # rekey fails to begin its write transaction. verify that
+  # a write on the same connection after the lock is
+  # released still uses the original key
+  do_test rekey-error-busy-write-same-conn-$mode {
+    sqlite_orig db test.db
+
+    set rc {}
+
+    execsql "
+      PRAGMA key = $hexkey;
+      PRAGMA journal_mode = $mode;
+      CREATE TABLE t1(a);
+      INSERT INTO t1 VALUES(1);
+    "
+
+    sqlite_orig db2 test.db
+    execsql "
+      PRAGMA key = $hexkey;
+      BEGIN IMMEDIATE;
+      INSERT INTO t1 VALUES(2);
+    " db2
+
+    lappend rc [catchsql "
+      PRAGMA rekey = $hexkey2;
+    "]
+
+    execsql {
+      COMMIT;
+    } db2
+    db2 close
+
+    # the rekey was rolled back, so the original key
+    # must still be valid for writes on this connection
+    lappend rc [catchsql {
+      INSERT INTO t1 VALUES(3);
+    }]
+
+    # with the lock released and the cache flushed, the
+    # rekey should now succeed reading pages from disk
+    lappend rc [catchsql "
+      PRAGMA cache_size = 0;
+      PRAGMA rekey = $hexkey2;
+    "]
+
+    db close
+    sqlite_orig db test.db
+
+    # the rekey completed, so the new key should work
+    lappend rc [execsql "
+      PRAGMA key = $hexkey2;
+      SELECT count(*) FROM t1;
+      PRAGMA integrity_check;
+      PRAGMA cipher_integrity_check;
+    "]
+
+  } {{1 {An error occurred with PRAGMA key or rekey.}} {0 {}} {0 ok} {ok 3 ok}}
   db close
   file delete -force test.db
 }
