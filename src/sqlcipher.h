@@ -162,6 +162,12 @@ void sqlcipher_log(unsigned int level, unsigned int source, const char *message,
 #define CODEC_HEXDUMP(DESC,BUFFER,LEN)
 #endif
 
+#if defined(__GNUC__)
+#define SQLCIPHER_HIDDEN __attribute__((visibility("hidden")))
+#else
+#define SQLCIPHER_HIDDEN
+#endif
+
 #endif
 #endif
 /* END SQLCIPHER */
