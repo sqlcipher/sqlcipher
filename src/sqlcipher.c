@@ -5154,16 +5154,31 @@ int sqlite3_rekey_v2(sqlite3 *db, const char *zDb, const void *pKey, int nKey) {
   }
 
   sqlite3PagerPagecount(pPager, &page_count);
+
+  /* the codec can set a permanent error state on the context during page processing. that
+   * state is written under the BtShared mutex, so enter the btree for the duration of the
+   * page rewrite to satisfy the locking contract of sqlcipher_ctx_set_error */
+  sqlite3BtreeEnter(pDb->pBt);
   for(pgno = 1; rc == SQLITE_OK && pgno <= (unsigned int)page_count; pgno++) { /* pgno's start at 1 see pager.c:pagerAcquire */
     if(!sqlite3pager_is_sj_pgno(pPager, pgno)) { /* skip this page (see pager.c:pagerAcquire for reasoning) */
       rc = sqlite3PagerGet(pPager, pgno, &page, 0);
-      if(rc == SQLITE_OK) { /* write page see pager_incr_changecounter for example */
+      if(rc == SQLITE_OK && ctx->error == SQLITE_OK) { /* write page see pager_incr_changecounter for example */
         if((rc = sqlite3PagerWrite(page)) != SQLITE_OK) {
           sqlcipher_log(SQLCIPHER_LOG_ERROR, SQLCIPHER_LOG_CORE, "%s: error %d occurred writing page %d", __func__, rc, pgno);  
         }
         sqlite3PagerUnref(page);
       } else {
-         sqlcipher_log(SQLCIPHER_LOG_ERROR, SQLCIPHER_LOG_CORE, "%s: error %d occurred reading page %d", __func__, rc, pgno);  
+        /* special handling here, if an error occurs during a read, we immediately
+         * want to stop processing, but can't allow the sqlcipher context to remain in a permanent
+         * error state, or it will prevent rollback. so we clear the error flag
+         * so the rollback will proceed */
+        if(rc == SQLITE_OK) { /* the page was acquired but the codec set a deferred error */
+          sqlite3PagerUnref(page);
+          rc = ctx->error;
+        }
+        sqlcipher_log(SQLCIPHER_LOG_ERROR, SQLCIPHER_LOG_CORE, "%s: error %d occurred reading page %d", __func__, rc, pgno);  
+        ctx->error = SQLITE_OK;
+        break;
       }
     } 
 #ifdef SQLCIPHER_TEST
@@ -5174,6 +5189,7 @@ int sqlite3_rekey_v2(sqlite3 *db, const char *zDb, const void *pKey, int nKey) {
     }
 #endif
   }
+  sqlite3BtreeLeave(pDb->pBt);
 
 cleanup:
   if(pzErrMsg) sqlite3_free(pzErrMsg);
