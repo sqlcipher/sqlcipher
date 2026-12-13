@@ -3454,11 +3454,6 @@ static void parseuriFunc(
 **
 ** After this routine runs
 */
-/* BEGIN SQLCIPHER */
-#ifdef SQLITE_HAS_CODEC
-extern void sqlcipher_exportFunc(sqlite3_context *, int, sqlite3_value **);
-#endif
-/* END SQLCIPHER */
 void sqlite3RegisterBuiltinFunctions(void){
   /*
   ** The following array holds FuncDef structures for all of the functions
@@ -3641,11 +3636,6 @@ void sqlite3RegisterBuiltinFunctions(void){
     INLINE_FUNC(coalesce,       -4, INLINEFUNC_coalesce, 0 ),
     INLINE_FUNC(iif,            -4, INLINEFUNC_iif,      0 ),
     INLINE_FUNC(if,             -4, INLINEFUNC_iif,      0 ),
-/* BEGIN SQLCIPHER */
-#ifdef SQLITE_HAS_CODEC
-    VFUNCTION(sqlcipher_export, -1, 0, 0, sqlcipher_exportFunc ),
-#endif
-/* END SQLCIPHER */
   };
 #ifndef SQLITE_OMIT_ALTERTABLE
   sqlite3AlterFunctions();

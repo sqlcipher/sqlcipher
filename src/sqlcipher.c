@@ -510,7 +510,7 @@ static void sqlcipher_fini(void) {
 static void (*const sqlcipher_fini_func)(void) __attribute__((used, section(".fini_array"))) = sqlcipher_fini;
 #endif
 
-SQLCIPHER_HIDDEN void sqlcipher_exportFunc(sqlite3_context*, int, sqlite3_value**);
+static void sqlcipher_exportFunc(sqlite3_context*, int, sqlite3_value**);
 static void sqlcipher_migrateFunc(sqlite3_context*, int, sqlite3_value**);
 
 
@@ -554,7 +554,7 @@ static struct FuncDef sqlcipher_migrateFuncDef = {
  * main.c:sqlite3_initialize()'s isInit == 0, and guarded by the
  * initializer's mutex, so no connection can reach the codec before
  * initialization completes. The second pass through will be from the later SQLITE_EXTRA_INIT
- * and will only set up the extension functions. */
+ * and is a noop. */
 int sqlcipher_extra_init(const char* arg) {
   int rc = SQLITE_OK, i=0;
   void* provider_ctx = NULL;
@@ -741,6 +741,14 @@ error:
   if(mutex_held) sqlite3_mutex_leave(sqlite3_mutex_alloc(SQLITE_MUTEX_STATIC_MASTER));
   sqlcipher_init_error = rc;
   return rc;
+}
+
+/* This extra_autoext gets called from main.c on connection open
+ * ensuring sqlcipher_export is registered bvefore the connection
+ * can be used. */
+int sqlcipher_extra_autoext(sqlite3* db) {
+  sqlite3_create_function_v2(db, "sqlcipher_export", -1, SQLITE_UTF8, 0, sqlcipher_exportFunc, 0, 0, 0);
+  return SQLITE_OK;
 }
 
 /* The extra_shutdown function is called by sqlite3_shutdown()
@@ -4237,7 +4245,7 @@ static int sqlcipher_execExecSql(sqlite3 *db, char **pzErrMsg, const char *zSql)
  * 
  * Based on sqlite3RunVacuum from vacuum.c
 */
-SQLCIPHER_HIDDEN void sqlcipher_exportFunc(sqlite3_context *context, int argc, sqlite3_value **argv) {
+static void sqlcipher_exportFunc(sqlite3_context *context, int argc, sqlite3_value **argv) {
   sqlite3 *db = sqlite3_context_db_handle(context);
   const char* targetDb, *sourceDb; 
   int targetDb_idx = 0, sourceDb_idx = 0;
