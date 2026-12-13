@@ -4086,7 +4086,7 @@ int sqlite3_rekey_v2(sqlite3 *db, const char *zDb, const void *pKey, int nKey) {
       for(pgno = 1; rc == SQLITE_OK && pgno <= (unsigned int)page_count; pgno++) { /* pgno's start at 1 see pager.c:pagerAcquire */
         if(!sqlite3pager_is_sj_pgno(pPager, pgno)) { /* skip this page (see pager.c:pagerAcquire for reasoning) */
           rc = sqlite3PagerGet(pPager, pgno, &page, 0);
-          if(rc == SQLITE_OK) { /* write page see pager_incr_changecounter for example */
+          if(rc == SQLITE_OK && ctx->error == SQLITE_OK) { /* write page see pager_incr_changecounter for example */
             if((rc = sqlite3PagerWrite(page)) != SQLITE_OK) {
               sqlcipher_log(SQLCIPHER_LOG_ERROR, SQLCIPHER_LOG_CORE, "sqlite3_rekey_v2: error %d occurred writing page %d", rc, pgno);
             }
@@ -4099,7 +4099,17 @@ int sqlite3_rekey_v2(sqlite3 *db, const char *zDb, const void *pKey, int nKey) {
             }
 #endif
           } else {
-             sqlcipher_log(SQLCIPHER_LOG_ERROR, SQLCIPHER_LOG_CORE, "sqlite3_rekey_v2: error %d occurred reading page %d", rc, pgno);  
+            /* special handling here, if an error occurs during a read, we immediately
+             * want to stop processing, but can't allow the sqlcipher context to remain in a permanent
+             * error state, or it will prevent rollback. so we clear the error flag
+             * so the rollback will proceed */
+            if(rc == SQLITE_OK) { /* the page was acquired but the codec set a deferred error */
+              sqlite3PagerUnref(page);
+              rc = ctx->error;
+            }
+            sqlcipher_log(SQLCIPHER_LOG_ERROR, SQLCIPHER_LOG_CORE, "sqlite3_rekey_v2: error %d occurred reading page %d", rc, pgno);
+            ctx->error = SQLITE_OK;
+            break;
           }
         } 
       }
