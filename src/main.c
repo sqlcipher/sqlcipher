@@ -51,7 +51,7 @@ int sqlite3StmtVtabInit(sqlite3*);
 int SQLITE_EXTRA_AUTOEXT(sqlite3*);
 #endif
 /* BEGIN SQLCIPHER */
-#ifdef SQLITE_HAS_CODEC
+#if !defined(OMIT_SQLCIPHER)
 int sqlcipher_extra_autoext(sqlite3*);
 #endif
 /* END SQLCIPHER */
@@ -89,7 +89,7 @@ static int (*const sqlite3BuiltinExtensions[])(sqlite3*) = {
   SQLITE_EXTRA_AUTOEXT,
 #endif
 /* BEGIN SQLCIPHER */
-#ifdef SQLITE_HAS_CODEC
+#if !defined(OMIT_SQLCIPHER)
   sqlcipher_extra_autoext,
 #endif
 /* END SQLCIPHER */
