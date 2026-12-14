@@ -2,6 +2,11 @@
 Notable changes to this project are documented in this file.
 
 ## [4.22.0] - (December 2026 - [4.22.0 changes])
+- Update baseline to SQLite 3.55.0
+- Fix `PRAGMA cipher_migrate` following the rebase on SQLite 3.55.0
+- Register `sqlcipher_export()` at connection initialization to ensure it is
+  available on all connections
+- Improve error handling in rekey operation
 
 ## [4.21.0] - (December 2026 - [4.21.0 changes])
 - Fix a rare cache corruption where the rollback of a schema modification could cause
