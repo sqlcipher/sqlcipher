@@ -50,6 +50,11 @@ int sqlite3StmtVtabInit(sqlite3*);
 #ifdef SQLITE_EXTRA_AUTOEXT
 int SQLITE_EXTRA_AUTOEXT(sqlite3*);
 #endif
+/* BEGIN SQLCIPHER */
+#ifdef SQLITE_HAS_CODEC
+int sqlcipher_extra_autoext(sqlite3*);
+#endif
+/* END SQLCIPHER */
 /*
 ** An array of pointers to extension initializer functions for
 ** built-in extensions.
@@ -83,6 +88,11 @@ static int (*const sqlite3BuiltinExtensions[])(sqlite3*) = {
 #ifdef SQLITE_EXTRA_AUTOEXT
   SQLITE_EXTRA_AUTOEXT,
 #endif
+/* BEGIN SQLCIPHER */
+#ifdef SQLITE_HAS_CODEC
+  sqlcipher_extra_autoext,
+#endif
+/* END SQLCIPHER */
 };
 
 #ifndef SQLITE_AMALGAMATION

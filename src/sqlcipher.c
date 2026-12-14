@@ -664,12 +664,6 @@ static struct FuncDef sqlcipher_rekeyFuncDef = {
   /* union { FuncDef *pHash; FuncDestructor *pDestructor; } u */ {0}
 };
 
-static int sqlcipher_export_init(sqlite3* db, char** errmsg, const struct sqlite3_api_routines* api) { 
-  sqlite3_create_function_v2(db, "sqlcipher_export", -1, SQLITE_UTF8, 0, sqlcipher_exportFunc, 0, 0, 0);
-  return SQLITE_OK;
-}
-
-
 #if defined (SQLCIPHER_CRYPTO_CC)
 #define SQLCIPHER_PROVIDER_SETUP sqlcipher_cc_setup 
 #elif defined (SQLCIPHER_CRYPTO_LIBTOMCRYPT)
@@ -696,7 +690,7 @@ static int sqlcipher_export_init(sqlite3* db, char** errmsg, const struct sqlite
  * main.c:sqlite3_initialize()'s isInit == 0, and guarded by the
  * initializer's mutex, so no connection can reach the codec before
  * initialization completes. The second pass through will be from the later SQLITE_EXTRA_INIT
- * and will only set up the extension functions. */
+ * and is a noop. */
 int sqlcipher_extra_init(const char* arg) {
   int rc = SQLITE_OK, i=0;
   void* provider_ctx = NULL;
@@ -713,15 +707,12 @@ int sqlcipher_extra_init(const char* arg) {
 #endif
 
   if(sqlcipher_init) {
-    /* for a second call of this function, the init routine already completed
-     * initialization, but the first run through didn't call extension
-     * registration, so do that. note that the second call does not require locking.
-     * this is not reachable unless SQLITE_EXTRA_INIT_MUTEXED is defined */
+    /* for a second call of this function, the init routine already completed */
     if(mutex_held) {
       sqlite3_mutex_leave(sqlite3_mutex_alloc(SQLITE_MUTEX_STATIC_MASTER));
       mutex_held = 0;
     }
-    goto autoext;
+    goto exitok;
   }
 
   /* only register cleanup handlers once per process */
@@ -847,35 +838,14 @@ int sqlcipher_extra_init(const char* arg) {
   sqlcipher_init = 1;
   sqlcipher_shutdown = 0;
 
-  /* leave the master mutex so we can proceed with auto extension registration */
+  /* initialization is complete; release the master mutex taken in the plain
+   * (non-MUTEXED) build */
   if(mutex_held) {
     sqlite3_mutex_leave(sqlite3_mutex_alloc(SQLITE_MUTEX_STATIC_MASTER));
     mutex_held = 0;
   }
 
-#ifdef SQLITE_EXTRA_INIT_MUTEXED
-  /* if compiled with SQLITE_EXTRA_INIT_MUTEXED then skip sqlite3_auto_extension
-   * registration on the first invocation. that code will be hit the second time around
-   * when the SQLITE_EXTRA_INIT call happens. */
-  sqlcipher_log(SQLCIPHER_LOG_TRACE, SQLCIPHER_LOG_CORE, "%s: initialization complete, deferring extension function registration", __func__);
-  goto exitok;
-#endif
-
-autoext:
-  /* extension registration must occur outside of the mutex because sqlite3_auto_extension
-   * locks internally. this will either occur:
-   * 1. immediately after the mutex is released when SQLITE_EXTRA_INIT_MUTEXED is NOT defined, or
-   * 2. on the second call to this function when SQLITE_EXTRA_INIT_MUTEXED is defined
-   *    due to the additional invocation by SQLITE_EXTRA_INIT
-   * sqlite3_auto_extension is a harmless noop if called multiple times. note that this branch
-   * must never allow entry to the error label below or it will corrupt the library state */
-  sqlcipher_log(SQLCIPHER_LOG_TRACE, SQLCIPHER_LOG_CORE, "%s: registering extension function(s)", __func__);
-  sqlite3_auto_extension((void (*)(void))sqlcipher_export_init);
-
-#ifdef SQLITE_EXTRA_INIT_MUTEXED
 exitok:
-#endif
-
   return SQLITE_OK;
 
 error:
@@ -916,6 +886,14 @@ error:
   if(mutex_held) sqlite3_mutex_leave(sqlite3_mutex_alloc(SQLITE_MUTEX_STATIC_MASTER));
   sqlcipher_init_error = rc;
   return rc;
+}
+
+/* This extra_autoext gets called from main.c on connection open
+ * ensuring sqlcipher_export is registered bvefore the connection
+ * can be used. */
+int sqlcipher_extra_autoext(sqlite3* db) {
+  sqlite3_create_function_v2(db, "sqlcipher_export", -1, SQLITE_UTF8, 0, sqlcipher_exportFunc, 0, 0, 0);
+  return SQLITE_OK;
 }
 
 /* The extra_shutdown function is called by sqlite3_shutdown()
